@@ -822,11 +822,18 @@ export function parseListObjects(xml: string) {
       })
     }
 
+    // Marker and NextMarker are URL-encoded in the response when
+    // encoding-type=url is requested (which this client always does, see
+    // listObjectsQuery). Object keys already pass through sanitizeObjectKey;
+    // the pagination markers must too — otherwise the next page request
+    // re-escapes the still-encoded marker (e.g. "a%2Fb" becomes "a%252Fb")
+    // and listings break against spec-compliant servers once a prefix
+    // spans more than one page.
     if (listBucketResult.Marker) {
-      nextMarker = listBucketResult.Marker
+      nextMarker = sanitizeObjectKey(listBucketResult.Marker)
     }
     if (listBucketResult.NextMarker) {
-      nextMarker = listBucketResult.NextMarker
+      nextMarker = sanitizeObjectKey(listBucketResult.NextMarker)
     } else if (isTruncated && result.objects.length > 0) {
       nextMarker = result.objects[result.objects.length - 1]?.name
     }
@@ -851,8 +858,10 @@ export function parseListObjects(xml: string) {
       })
     }
 
+    // NextKeyMarker is URL-encoded under encoding-type=url just like the V1
+    // NextMarker above.
     if (listVersionsResult.NextKeyMarker) {
-      result.keyMarker = listVersionsResult.NextKeyMarker
+      result.keyMarker = sanitizeObjectKey(listVersionsResult.NextKeyMarker)
     }
     if (listVersionsResult.NextVersionIdMarker) {
       result.versionIdMarker = listVersionsResult.NextVersionIdMarker
