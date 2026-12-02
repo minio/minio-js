@@ -2322,6 +2322,86 @@ describe('xml-parser', () => {
     })
   })
 
+  describe('#parseListObjects() pagination markers', () => {
+    // With encoding-type=url (always sent by this client), S3 URL-encodes
+    // Marker/NextMarker/NextKeyMarker in truncated responses. The parser
+    // must decode them, or the client re-escapes the still-encoded marker
+    // on the next page request (double encoding) — see
+    // https://github.com/minio/minio-js/issues/1513's marker-encoding family.
+    const encodedKey = 'sessions%2Fproject-1%2Fconversation-2%2F001000.jsonl'
+    const decodedKey = 'sessions/project-1/conversation-2/001000.jsonl'
+
+    it('should URL-decode NextMarker for the next page request', () => {
+      const xml = `
+        <?xml version='1.0' encoding='UTF-8'?>
+        <ListBucketResult>
+          <Name>bucket</Name>
+          <Prefix>sessions%2Fproject-1%2F</Prefix>
+          <Marker></Marker>
+          <MaxKeys>1000</MaxKeys>
+          <IsTruncated>true</IsTruncated>
+          <NextMarker>${encodedKey}</NextMarker>
+          <Contents>
+            <Key>${encodedKey}</Key>
+            <LastModified>2026-12-01T00:00:00.000Z</LastModified>
+            <ETag>"767dedcb515a0e2d995ed95191b75484"</ETag>
+            <Size>42</Size>
+          </Contents>
+        </ListBucketResult>`
+
+      const parsed = parseListObjects(xml)
+
+      assert.equal(parsed.objects[0].name, decodedKey)
+      assert.equal(parsed.isTruncated, true)
+      assert.equal(parsed.nextMarker, decodedKey)
+    })
+
+    it('should URL-decode the echoed Marker', () => {
+      // Truncated page without NextMarker and without Contents — the parser
+      // falls back to the echoed request Marker for the next page.
+      const xml = `
+        <?xml version='1.0' encoding='UTF-8'?>
+        <ListBucketResult>
+          <Name>bucket</Name>
+          <Prefix>sessions%2Fproject-1%2F</Prefix>
+          <Marker>${encodedKey}</Marker>
+          <MaxKeys>1000</MaxKeys>
+          <IsTruncated>true</IsTruncated>
+        </ListBucketResult>`
+
+      const parsed = parseListObjects(xml)
+
+      assert.equal(parsed.isTruncated, true)
+      assert.equal(parsed.nextMarker, decodedKey)
+    })
+
+    it('should URL-decode NextKeyMarker in versioned listings', () => {
+      const xml = `
+        <?xml version='1.0' encoding='UTF-8'?>
+        <ListVersionsResult>
+          <Name>bucket</Name>
+          <Prefix>42</Prefix>
+          <IsTruncated>true</IsTruncated>
+          <EncodingType>url</EncodingType>
+          <NextKeyMarker>${encodedKey}</NextKeyMarker>
+          <NextVersionIdMarker>mtc0</NextVersionIdMarker>
+          <Version>
+            <IsLatest>true</IsLatest>
+            <VersionId>1234</VersionId>
+            <ETag>"767dedcb515a0e2d995ed95191b75484"</ETag>
+            <Key>${encodedKey}</Key>
+            <LastModified>2026-12-01T00:00:00.000Z</LastModified>
+            <Size>42</Size>
+          </Version>
+        </ListVersionsResult>`
+
+      const parsed = parseListObjects(xml)
+
+      assert.equal(parsed.objects[0].name, decodedKey)
+      assert.equal(parsed.keyMarker, decodedKey)
+    })
+  })
+
   describe('#listMultipart()', () => {
     describe('should handle missing owner and initiator', () => {
       // example response from GCS
