@@ -236,6 +236,8 @@ export class TypedClient {
   protected secretKey: string
   protected sessionToken?: string
   protected userAgent: string
+  // library part of the User-Agent, kept separately so that setAppInfo() can rebuild the header from scratch
+  private readonly libraryAgent: string
   protected anonymous: boolean
   protected pathStyle: boolean
   protected regionMap: Record<string, string>
@@ -341,6 +343,7 @@ export class TypedClient {
     this.host = host
     this.port = port
     this.protocol = protocol
+    this.libraryAgent = libraryAgent
     this.userAgent = `${libraryAgent}`
 
     // Default path style is true
@@ -445,6 +448,8 @@ export class TypedClient {
    *   Set application specific information.
    *   Generates User-Agent in the following style.
    *   MinIO (OS; ARCH) LIB/VER APP/VER
+   *
+   *   Calling this more than once replaces the previous APP/VER instead of appending to it.
    */
   setAppInfo(appName: string, appVersion: string) {
     if (!isString(appName)) {
@@ -459,7 +464,7 @@ export class TypedClient {
     if (appVersion.trim() === '') {
       throw new errors.InvalidArgumentError('Input appVersion cannot be empty.')
     }
-    this.userAgent = `${this.userAgent} ${appName}/${appVersion}`
+    this.userAgent = `${this.libraryAgent} ${appName}/${appVersion}`
   }
 
   /**

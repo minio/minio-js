@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import * as http from 'node:http'
 import * as Stream from 'node:stream'
 
 import { assert, expect, use } from 'chai'
@@ -526,6 +527,46 @@ describe('Client', function () {
       assert.equal(
         `MinIO (${process.platform}; ${process.arch}) minio-js/${Package.version} test/3.2.1`,
         client.userAgent,
+      )
+    })
+    it('should replace the app info when setAppInfo is called repeatedly', async () => {
+      const received = []
+      const server = http.createServer((req, res) => {
+        received.push({ method: req.method, url: req.url, userAgent: req.headers['user-agent'] })
+        res.writeHead(200).end()
+      })
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+
+      try {
+        var client = new Minio.Client({
+          endPoint: '127.0.0.1',
+          port: server.address().port,
+          useSSL: false,
+          accessKey: 'accesskey',
+          secretKey: 'secretkey',
+          region: 'us-east-1',
+        })
+        client.setAppInfo('old-app', '1.0.0')
+        client.setAppInfo('new-app', '2.0.0')
+
+        assert.equal(await client.bucketExists('bucket'), true)
+      } finally {
+        await new Promise((resolve) => {
+          server.close(resolve)
+          // drop the keep-alive socket left behind by the client so close() does not wait for it
+          // (not available on node 16, where the global agent does not keep sockets alive)
+          if (typeof server.closeAllConnections === 'function') {
+            server.closeAllConnections()
+          }
+        })
+      }
+
+      assert.lengthOf(received, 1)
+      assert.equal(received[0].method, 'HEAD')
+      assert.equal(received[0].url, '/bucket')
+      assert.equal(
+        received[0].userAgent,
+        `MinIO (${process.platform}; ${process.arch}) minio-js/${Package.version} new-app/2.0.0`,
       )
     })
     it('should not set user agent without name', (done) => {
