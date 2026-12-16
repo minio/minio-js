@@ -3466,8 +3466,8 @@ describe('functional tests', function () {
   describe('Bucket Replication API Tests', () => {
     // TODO - As of now, there is no api to get arn programmatically to setup replication through APIs and verify.
     // Please refer to minio server documentation and mc cli.
-    // https://min.io/docs/minio/linux/administration/bucket-replication.html
-    // https://min.io/docs/minio/linux/reference/minio-mc/mc-replicate-add.html
+    // https://docs.min.io/aistor/administration/replication/bucket-replication/
+    // https://docs.min.io/aistor/reference/cli/mc-replicate/mc-replicate-add/
   })
 
   describe('Object Legal hold API Tests', () => {

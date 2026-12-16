@@ -5,7 +5,7 @@
 The MinIO JavaScript Client SDK provides high level APIs to access any Amazon S3 compatible object storage server.
 
 This guide will show you how to install the client SDK and execute an example JavaScript program.
-For a complete list of APIs and examples, please take a look at the [JavaScript Client API Reference](https://docs.min.io/enterprise/aistor-object-store/developers/sdk/javascript/api/) documentation.
+For a complete list of APIs and examples, please take a look at the [JavaScript Client API Reference](https://docs.min.io/aistor/developers/sdk/javascript/api/) documentation.
 
 This document presumes you have a working [Node.js](http://nodejs.org/) development environment, LTS versions v16, v18 or v20.
 
@@ -119,7 +119,7 @@ Bucket js-test-bucket created successfully in "us-east-1".
 File /tmp/test-file.txt uploaded successfully as my-test-file.txt to bucket js-test-bucket
 ```
 
-Verify the object was created with [`mc`](https://min.io/docs/minio/linux/reference/minio-mc.html):
+Verify the object was created with [`mc`](https://docs.min.io/aistor/reference/cli):
 
 ```
 mc ls play/js-test-bucket
@@ -130,60 +130,60 @@ mc ls play/js-test-bucket
 
 The complete API Reference is available here:
 
-- [MinIO JavaScript API Reference](https://min.io/docs/minio/linux/developers/javascript/API.html)
+- [MinIO JavaScript API Reference](https://docs.min.io/aistor/developers/sdk/javascript/api/)
 
 ### Bucket Operations
 
-- [`makeBucket`](https://min.io/docs/minio/linux/developers/javascript/API.html#makeBucket)
-- [`listBuckets`](https://min.io/docs/minio/linux/developers/javascript/API.html#listBuckets)
-- [`bucketExists`](https://min.io/docs/minio/linux/developers/javascript/API.html#bucketExists)
-- [`removeBucket`](https://min.io/docs/minio/linux/developers/javascript/API.html#removeBucket)
-- [`listObjects`](https://min.io/docs/minio/linux/developers/javascript/API.html#listObjects)
-- [`listObjectsV2`](https://min.io/docs/minio/linux/developers/javascript/API.html#listObjectsV2)
-- [`listObjectsV2WithMetadata`](https://min.io/docs/minio/linux/developers/javascript/API.html#listObjectsV2WithMetadata) (Extension)
-- [`listIncompleteUploads`](https://min.io/docs/minio/linux/developers/javascript/API.html#listIncompleteUploads)
-- [`getBucketVersioning`](https://min.io/docs/minio/linux/developers/javascript/API.html#getBucketVersioning)
-- [`setBucketVersioning`](https://min.io/docs/minio/linux/developers/javascript/API.html#setBucketVersioning)
-- [`setBucketLifecycle`](https://min.io/docs/minio/linux/developers/javascript/API.html#setBucketLifecycle)
-- [`getBucketLifecycle`](https://min.io/docs/minio/linux/developers/javascript/API.html#getBucketLifecycle)
-- [`removeBucketLifecycle`](https://min.io/docs/minio/linux/developers/javascript/API.html#removeBucketLifecycle)
-- [`getObjectLockConfig`](https://min.io/docs/minio/linux/developers/javascript/API.html#getObjectLockConfig)
-- [`setObjectLockConfig`](https://min.io/docs/minio/linux/developers/javascript/API.html#setObjectLockConfig)
+- [`makeBucket`](https://docs.min.io/aistor/developers/sdk/javascript/api/#makeBucket)
+- [`listBuckets`](https://docs.min.io/aistor/developers/sdk/javascript/api/#listBuckets)
+- [`bucketExists`](https://docs.min.io/aistor/developers/sdk/javascript/api/#bucketExists)
+- [`removeBucket`](https://docs.min.io/aistor/developers/sdk/javascript/api/#removeBucket)
+- [`listObjects`](https://docs.min.io/aistor/developers/sdk/javascript/api/#listObjects)
+- [`listObjectsV2`](https://docs.min.io/aistor/developers/sdk/javascript/api/#listObjectsV2)
+- [`listObjectsV2WithMetadata`](https://docs.min.io/aistor/developers/sdk/javascript/api/#listObjectsV2WithMetadata) (Extension)
+- [`listIncompleteUploads`](https://docs.min.io/aistor/developers/sdk/javascript/api/#listIncompleteUploads)
+- [`getBucketVersioning`](https://docs.min.io/aistor/developers/sdk/javascript/api/#getBucketVersioning)
+- [`setBucketVersioning`](https://docs.min.io/aistor/developers/sdk/javascript/api/#setBucketVersioning)
+- [`setBucketLifecycle`](https://docs.min.io/aistor/developers/sdk/javascript/api/#setBucketLifecycle)
+- [`getBucketLifecycle`](https://docs.min.io/aistor/developers/sdk/javascript/api/#getBucketLifecycle)
+- [`removeBucketLifecycle`](https://docs.min.io/aistor/developers/sdk/javascript/api/#removeBucketLifecycle)
+- [`getObjectLockConfig`](https://docs.min.io/aistor/developers/sdk/javascript/api/#getObjectLockConfig)
+- [`setObjectLockConfig`](https://docs.min.io/aistor/developers/sdk/javascript/api/#setObjectLockConfig)
 
 ### File Object Operations
 
-- [`fPutObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#fPutObject)
-- [`fGetObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#fGetObject)
+- [`fPutObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#fPutObject)
+- [`fGetObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#fGetObject)
 
 ### Object Operations
 
-- [`getObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#getObject)
-- [`putObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#putObject)
-- [`copyObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#copyObject)
-- [`statObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#statObject)
-- [`removeObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#removeObject)
-- [`removeObjects`](https://min.io/docs/minio/linux/developers/javascript/API.html#removeObjects)
-- [`removeIncompleteUpload`](https://min.io/docs/minio/linux/developers/javascript/API.html#removeIncompleteUpload)
-- [`selectObjectContent`](https://min.io/docs/minio/linux/developers/javascript/API.html#selectObjectContent)
+- [`getObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#getObject)
+- [`putObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#putObject)
+- [`copyObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#copyObject)
+- [`statObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#statObject)
+- [`removeObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#removeObject)
+- [`removeObjects`](https://docs.min.io/aistor/developers/sdk/javascript/api/#removeObjects)
+- [`removeIncompleteUpload`](https://docs.min.io/aistor/developers/sdk/javascript/api/#removeIncompleteUpload)
+- [`selectObjectContent`](https://docs.min.io/aistor/developers/sdk/javascript/api/#selectObjectContent)
 
 ### Presigned Operations
 
-- [`presignedUrl`](https://min.io/docs/minio/linux/developers/javascript/API.html#presignedUrl)
-- [`presignedGetObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#presignedGetObject)
-- [`presignedPutObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#presignedPutObject)
-- [`presignedPostPolicy`](https://min.io/docs/minio/linux/developers/javascript/API.html#presignedPostPolicy)
+- [`presignedUrl`](https://docs.min.io/aistor/developers/sdk/javascript/api/#presignedUrl)
+- [`presignedGetObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#presignedGetObject)
+- [`presignedPutObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#presignedPutObject)
+- [`presignedPostPolicy`](https://docs.min.io/aistor/developers/sdk/javascript/api/#presignedPostPolicy)
 
 ### Bucket Notification Operations
 
-- [`getBucketNotification`](https://min.io/docs/minio/linux/developers/javascript/API.html#getBucketNotification)
-- [`setBucketNotification`](https://min.io/docs/minio/linux/developers/javascript/API.html#setBucketNotification)
-- [`removeAllBucketNotification`](https://min.io/docs/minio/linux/developers/javascript/API.html#removeAllBucketNotification)
-- [`listenBucketNotification`](https://min.io/docs/minio/linux/developers/javascript/API.html#listenBucketNotification) (MinIO Extension)
+- [`getBucketNotification`](https://docs.min.io/aistor/developers/sdk/javascript/api/#getBucketNotification)
+- [`setBucketNotification`](https://docs.min.io/aistor/developers/sdk/javascript/api/#setBucketNotification)
+- [`removeAllBucketNotification`](https://docs.min.io/aistor/developers/sdk/javascript/api/#removeAllBucketNotification)
+- [`listenBucketNotification`](https://docs.min.io/aistor/developers/sdk/javascript/api/#listenBucketNotification) (MinIO Extension)
 
 ### Bucket Policy Operations
 
-- [`getBucketPolicy`](https://min.io/docs/minio/linux/developers/javascript/API.html#getBucketPolicy)
-- [`setBucketPolicy`](https://min.io/docs/minio/linux/developers/javascript/API.html#setBucketPolicy)
+- [`getBucketPolicy`](https://docs.min.io/aistor/developers/sdk/javascript/api/#getBucketPolicy)
+- [`setBucketPolicy`](https://docs.min.io/aistor/developers/sdk/javascript/api/#setBucketPolicy)
 
 ## Examples
 
@@ -262,8 +262,8 @@ The complete API Reference is available here:
 
 ## Explore Further
 
-- [Complete Documentation](https://min.io/docs/minio/kubernetes/upstream/index.html)
-- [MinIO JavaScript Client SDK API Reference](https://min.io/docs/minio/linux/developers/javascript/API.html)
+- [Minio on Kubernetes](https://docs.min.io/aistor/installation/kubernetes/)
+- [MinIO JavaScript Client SDK API Reference](https://docs.min.io/aistor/developers/sdk/javascript/api/)
 
 ## Contribute
 
