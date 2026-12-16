@@ -102,49 +102,49 @@ mc ls play/europetrip/
 ## API文档
 
 完整的API文档在这里。
-* [完整API文档](https://min.io/docs/minio/linux/developers/javascript/API.html)
+* [完整API文档](https://docs.min.io/aistor/developers/sdk/javascript/api/)
 
 ### API文档 : 操作存储桶
 
-* [`makeBucket`](https://min.io/docs/minio/linux/developers/javascript/API.html#makeBucket)
-* [`listBuckets`](https://min.io/docs/minio/linux/developers/javascript/API.html#listBuckets)
-* [`bucketExists`](https://min.io/docs/minio/linux/developers/javascript/API.html#bucketExists)
-* [`removeBucket`](https://min.io/docs/minio/linux/developers/javascript/API.html#removeBucket)
-* [`listObjects`](https://min.io/docs/minio/linux/developers/javascript/API.html#listObjects)
-* [`listObjectsV2`](https://min.io/docs/minio/linux/developers/javascript/API.html#listObjectsV2)
-* [`listIncompleteUploads`](https://min.io/docs/minio/linux/developers/javascript/API.html#listIncompleteUploads)
+* [`makeBucket`](https://docs.min.io/aistor/developers/sdk/javascript/api/#makeBucket)
+* [`listBuckets`](https://docs.min.io/aistor/developers/sdk/javascript/api/#listBuckets)
+* [`bucketExists`](https://docs.min.io/aistor/developers/sdk/javascript/api/#bucketExists)
+* [`removeBucket`](https://docs.min.io/aistor/developers/sdk/javascript/api/#removeBucket)
+* [`listObjects`](https://docs.min.io/aistor/developers/sdk/javascript/api/#listObjects)
+* [`listObjectsV2`](https://docs.min.io/aistor/developers/sdk/javascript/api/#listObjectsV2)
+* [`listIncompleteUploads`](https://docs.min.io/aistor/developers/sdk/javascript/api/#listIncompleteUploads)
 
 ### API文档 : 操作文件对象
 
-* [`fPutObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#fPutObject)
-* [`fGetObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#fGetObject)
+* [`fPutObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#fPutObject)
+* [`fGetObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#fGetObject)
 
 ### API文档 : 操作对象
 
-* [`getObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#getObject)
-* [`putObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#putObject)
-* [`copyObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#copyObject)
-* [`statObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#statObject)
-* [`removeObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#removeObject)
-* [`removeIncompleteUpload`](https://min.io/docs/minio/linux/developers/javascript/API.html#removeIncompleteUpload)
+* [`getObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#getObject)
+* [`putObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#putObject)
+* [`copyObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#copyObject)
+* [`statObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#statObject)
+* [`removeObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#removeObject)
+* [`removeIncompleteUpload`](https://docs.min.io/aistor/developers/sdk/javascript/api/#removeIncompleteUpload)
 
 ### API文档 :  Presigned操作
 
-* [`presignedGetObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#presignedGetObject)
-* [`presignedPutObject`](https://min.io/docs/minio/linux/developers/javascript/API.html#presignedPutObject)
-* [`presignedPostPolicy`](https://min.io/docs/minio/linux/developers/javascript/API.html#presignedPostPolicy)
+* [`presignedGetObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#presignedGetObject)
+* [`presignedPutObject`](https://docs.min.io/aistor/developers/sdk/javascript/api/#presignedPutObject)
+* [`presignedPostPolicy`](https://docs.min.io/aistor/developers/sdk/javascript/api/#presignedPostPolicy)
 
 ### API文档 : 存储桶通知
 
-* [`getBucketNotification`](https://min.io/docs/minio/linux/developers/javascript/API.html#getBucketNotification)
-* [`setBucketNotification`](https://min.io/docs/minio/linux/developers/javascript/API.html#setBucketNotification)
-* [`removeAllBucketNotification`](https://min.io/docs/minio/linux/developers/javascript/API.html#removeAllBucketNotification)
-* [`listenBucketNotification`](https://min.io/docs/minio/linux/developers/javascript/API.html#listenBucketNotification) (MinIO Extension)
+* [`getBucketNotification`](https://docs.min.io/aistor/developers/sdk/javascript/api/#getBucketNotification)
+* [`setBucketNotification`](https://docs.min.io/aistor/developers/sdk/javascript/api/#setBucketNotification)
+* [`removeAllBucketNotification`](https://docs.min.io/aistor/developers/sdk/javascript/api/#removeAllBucketNotification)
+* [`listenBucketNotification`](https://docs.min.io/aistor/developers/sdk/javascript/api/#listenBucketNotification) (MinIO Extension)
 
 ### API文档 : 存储桶策略
 
-* [`getBucketPolicy`](https://min.io/docs/minio/linux/developers/javascript/API.html#getBucketPolicy)
-* [`setBucketPolicy`](https://min.io/docs/minio/linux/developers/javascript/API.html#setBucketPolicy)
+* [`getBucketPolicy`](https://docs.min.io/aistor/developers/sdk/javascript/api/#getBucketPolicy)
+* [`setBucketPolicy`](https://docs.min.io/aistor/developers/sdk/javascript/api/#setBucketPolicy)
 
 
 ## 完整示例
@@ -188,8 +188,8 @@ mc ls play/europetrip/
 * [set-bucket-policy.mjs](https://github.com/minio/minio-js/blob/master/examples/set-bucket-policy.mjs)
 
 ## 了解更多
-* [完整文档]([https://docs.min.i](https://min.io/docs/minio/kubernetes/upstream/index.html)o)
-* [MinIO JavaScript Client SDK API文档](https://min.io/docs/minio/linux/developers/javascript/API.html)
+* [完整文档](https://docs.min.io/aistor/installation/kubernetes/)
+* [MinIO JavaScript Client SDK API文档](https://docs.min.io/aistor/developers/sdk/javascript/api/)
 * [创建属于你的购物APP-完整示例](https://github.com/minio/minio-js-store-app)
 
 ## 贡献
