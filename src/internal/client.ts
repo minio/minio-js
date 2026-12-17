@@ -34,6 +34,7 @@ import { Extensions } from './extensions.ts'
 import {
   calculateEvenSplits,
   extractMetadata,
+  fallbackPartFilePath,
   getContentLength,
   getScope,
   getSourceVersionId,
@@ -1152,6 +1153,8 @@ export class TypedClient {
   /**
    * download object content to a file.
    * This method will create a temp file named `${filename}.${base64(etag)}.part.minio` when downloading.
+   * If the filesystem rejects that name as too long, a short name derived from the file name and the etag
+   * is used instead.
    *
    * @param bucketName - name of the bucket
    * @param objectName - name of the object
@@ -1174,26 +1177,48 @@ export class TypedClient {
       let partFileStream: stream.Writable
       const objStat = await this.statObject(bucketName, objectName, getOpts)
       const encodedEtag = Buffer.from(objStat.etag).toString('base64')
-      const partFile = `${filePath}.${encodedEtag}.part.minio`
+      let partFile = `${filePath}.${encodedEtag}.part.minio`
 
       await fsp.mkdir(path.dirname(filePath), { recursive: true })
 
-      let offset = 0
-      try {
-        const stats = await fsp.stat(partFile)
-        if (objStat.size === stats.size) {
-          return partFile
-        }
-        offset = stats.size
-        partFileStream = fs.createWriteStream(partFile, { flags: 'a' })
-      } catch (e) {
-        if (e instanceof Error && (e as unknown as { code: string }).code === 'ENOENT') {
-          // file not exist
-          partFileStream = fs.createWriteStream(partFile, { flags: 'w' })
-        } else {
+      // size of an existing part file, null when there is none
+      const partFileSize = async (name: string): Promise<number | null> => {
+        try {
+          return (await fsp.stat(name)).size
+        } catch (e) {
+          if (e instanceof Error && (e as unknown as { code: string }).code === 'ENOENT') {
+            return null
+          }
           // other error, maybe access deny
           throw e
         }
+      }
+
+      let size: number | null
+      try {
+        // Look for the regular part file first, so a download started by an earlier
+        // version is still resumed wherever the filesystem accepts that name.
+        size = await partFileSize(partFile)
+      } catch (e) {
+        if (!(e instanceof Error && (e as unknown as { code: string }).code === 'ENAMETOOLONG')) {
+          throw e
+        }
+        // The suffix does not fit in a path component next to this destination.
+        // A directory that is itself too long fails again below, with the same error.
+        partFile = fallbackPartFilePath(filePath, objStat.etag)
+        size = await partFileSize(partFile)
+      }
+
+      let offset = 0
+      if (size === null) {
+        // file not exist
+        partFileStream = fs.createWriteStream(partFile, { flags: 'w' })
+      } else {
+        if (objStat.size === size) {
+          return partFile
+        }
+        offset = size
+        partFileStream = fs.createWriteStream(partFile, { flags: 'a' })
       }
 
       const downloadStream = await this.getPartialObject(bucketName, objectName, offset, 0, getOpts)
