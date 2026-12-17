@@ -15,6 +15,7 @@
  */
 
 import * as crypto from 'node:crypto'
+import * as path from 'node:path'
 import * as stream from 'node:stream'
 
 import { XMLParser } from 'fast-xml-parser'
@@ -425,6 +426,36 @@ export function sanitizeETag(etag = ''): string {
     '&#x00022': '',
   }
   return etag.replace(/^("|&quot;|&#34;)|("|&quot;|&#34;)$/g, (m) => replaceChars[m] as string)
+}
+
+/**
+ * Path of the file `fGetObject` downloads into when the filesystem rejects the
+ * regular `${filePath}.${base64(etag)}.part.minio` name as too long, which
+ * happens next to a destination whose basename is valid on its own but leaves
+ * no room for that suffix.
+ *
+ * The name is a digest of the destination's basename and the etag: it has a
+ * fixed length whatever `filePath` is, and it is the same on every attempt, so
+ * an interrupted download is resumed from the part file it left behind. Like
+ * the regular name it changes with the etag, so a part file is never reused
+ * for another version of the object.
+ *
+ * Everything before the basename is kept as it was written, without resolving
+ * it. The operating system resolves symlinks and `..` when the file is
+ * created, which puts the part file next to the file `filePath` refers to.
+ * It also keeps the drive prefix of drive-relative Windows paths such as
+ * `D:<basename>`, which would otherwise end up in the working directory.
+ *
+ * @param filePath - path the object is downloaded to
+ * @param etag - etag of the object
+ * @param pathImpl - path implementation to read the basename with, `node:path` by default
+ */
+export function fallbackPartFilePath(filePath: string, etag: string, pathImpl: typeof path = path): string {
+  const baseName = pathImpl.basename(filePath)
+  const dirPrefix = filePath.slice(0, filePath.length - baseName.length)
+  const digest = crypto.createHash('sha256').update(baseName).update('\0').update(etag).digest('hex').slice(0, 32)
+
+  return `${dirPrefix}minio-${digest}.part.minio`
 }
 
 export function toMd5(payload: Binary): string {

@@ -978,6 +978,8 @@ dataStream.on('error', function (err) {
 
 Downloads and saves the object as a file in the local filesystem.
 
+The object is first downloaded to a temporary file named `<filePath>.<base64(etag)>.part.minio`, which is renamed to `filePath` once the download is complete. If the filesystem rejects that name as too long, a short name derived from the file name and the etag (`minio-<digest>.part.minio`) is used in the same directory instead. Either way an interrupted download is resumed from the temporary file.
+
 **Parameters**
 
 | Param           | Type       | Description                                                                                        |
