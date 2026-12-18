@@ -26,21 +26,26 @@ jobs:
       SERVER_ENDPOINT: localhost:9000
 
     steps:
+      # dl.min.io no longer serves pre-built server binaries (MinIO Inc. moved
+      # the community edition to source-only distribution); build it with Go
+      # instead, the same way the minio/minio README now instructs.
+      - name: Set up Go (for building the MinIO server)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
       - name: Start Server
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: |
-          wget --quiet -O /tmp/minio https://dl.min.io/server/minio/release/linux-amd64/minio
-          chmod +x /tmp/minio
-          /tmp/minio -C /tmp/minio-config server /tmp/data{1...4} &
-
-      - run: Invoke-WebRequest -Uri https://dl.minio.io/server/minio/release/windows-amd64/minio.exe -OutFile $HOME/minio.exe
-        if: ${{ matrix.os == 'windows-latest' }}
+          go install github.com/minio/minio@RELEASE.2025-09-07T16-13-09Z
+          "$(go env GOPATH)/bin/minio" -C /tmp/minio-config server /tmp/data{1...4} &
 
       - name: Start MinIO Server
         if: ${{ matrix.os == 'windows-latest' }}
         shell: bash
         run: |
-          $HOME/minio.exe -C $HOME/tmp/minio-config server $HOME/tmp/data{1...4} &
+          go install github.com/minio/minio@RELEASE.2025-09-07T16-13-09Z
+          "$(go env GOPATH)/bin/minio.exe" -C $HOME/tmp/minio-config server $HOME/tmp/data{1...4} &
 
       - uses: actions/checkout@v4
       - name: Use Node.js ${{ matrix.node_version }}
