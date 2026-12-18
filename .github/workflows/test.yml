@@ -37,14 +37,14 @@ jobs:
       - name: Start Server
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: |
-          go install github.com/minio/minio@latest
+          go install github.com/minio/minio@RELEASE.2025-09-07T16-13-09Z
           "$(go env GOPATH)/bin/minio" -C /tmp/minio-config server /tmp/data{1...4} &
 
       - name: Start MinIO Server
         if: ${{ matrix.os == 'windows-latest' }}
         shell: bash
         run: |
-          go install github.com/minio/minio@latest
+          go install github.com/minio/minio@RELEASE.2025-09-07T16-13-09Z
           "$(go env GOPATH)/bin/minio.exe" -C $HOME/tmp/minio-config server $HOME/tmp/data{1...4} &
 
       - uses: actions/checkout@v4
