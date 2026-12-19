@@ -22,7 +22,13 @@ import * as path from 'node:path'
 
 import Nock from 'nock'
 
-const require = createRequire(import.meta.url)
+// How this file is loaded depends on the Node version. Node 16/18 compile it to
+// CommonJS through babel-register, where `import.meta` is a syntax error. Node
+// 22.12+ detect the import syntax and evaluate the file as native ESM without
+// babel-register, where `require` is not defined. `createRequire` works in
+// both; it is anchored at the working directory, which mocha already resolves
+// `spec` against.
+const require = createRequire(path.join(process.cwd(), 'package.json'))
 
 const STS_ORIGIN = 'https://sts.us-east-1.amazonaws.com'
 const ENV_KEYS = ['AWS_WEB_IDENTITY_TOKEN_FILE', 'AWS_REGION', 'AWS_ROLE_ARN', 'AWS_ROLE_SESSION_NAME']
@@ -85,7 +91,7 @@ describe('IamAwsProvider — web identity token file (IRSA)', () => {
   // it holds Node's un-patched `https.request` and would bypass nock. Loading
   // the module here, with nock already active, avoids that load-order dependency.
   function loadProvider() {
-    const moduleId = require.resolve('../../src/IamAwsProvider.ts')
+    const moduleId = require.resolve('./src/IamAwsProvider.ts')
     delete require.cache[moduleId]
     return require(moduleId).IamAwsProvider
   }
