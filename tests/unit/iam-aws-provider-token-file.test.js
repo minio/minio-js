@@ -28,7 +28,7 @@ import Nock from 'nock'
 // babel-register, where `require` is not defined. `createRequire` works in
 // both; it is anchored at the working directory, which mocha already resolves
 // `spec` against.
-const require = createRequire(path.join(process.cwd(), 'package.json'))
+const loadRequire = createRequire(path.join(process.cwd(), 'package.json'))
 
 const STS_ORIGIN = 'https://sts.us-east-1.amazonaws.com'
 const ROLE_ARN = 'arn:aws:iam::123456789012:role/test-role'
@@ -94,9 +94,9 @@ describe('IamAwsProvider — web identity token file (IRSA)', () => {
   // it holds Node's un-patched `https.request` and would bypass nock. Loading
   // the module here, with nock already active, avoids that load-order dependency.
   function loadProvider() {
-    const moduleId = require.resolve('./src/IamAwsProvider.ts')
-    delete require.cache[moduleId]
-    return require(moduleId).IamAwsProvider
+    const moduleId = loadRequire.resolve('./src/IamAwsProvider.ts')
+    delete loadRequire.cache[moduleId]
+    return loadRequire(moduleId).IamAwsProvider
   }
 
   // Records `count` POSTs to the STS root. `.post('/')` matches a request target
