@@ -31,6 +31,7 @@ import Nock from 'nock'
 const require = createRequire(path.join(process.cwd(), 'package.json'))
 
 const STS_ORIGIN = 'https://sts.us-east-1.amazonaws.com'
+const ROLE_ARN = 'arn:aws:iam::123456789012:role/test-role'
 const ENV_KEYS = ['AWS_WEB_IDENTITY_TOKEN_FILE', 'AWS_REGION', 'AWS_ROLE_ARN', 'AWS_ROLE_SESSION_NAME']
 
 function successXml(expiration) {
@@ -46,6 +47,8 @@ function successXml(expiration) {
   </AssumeRoleWithWebIdentityResult>
 </AssumeRoleWithWebIdentityResponse>`
 }
+
+const expiresInAnHour = () => new Date(Date.now() + 3600_000).toISOString()
 
 // Regression test: fetchCredentialsUsingTokenFile() used to append every
 // AssumeRoleWithWebIdentity parameter — including the bearer WebIdentityToken —
@@ -96,20 +99,33 @@ describe('IamAwsProvider — web identity token file (IRSA)', () => {
     return require(moduleId).IamAwsProvider
   }
 
-  async function fetchWithToken(token) {
-    await fs.writeFile(tokenFile, token)
-    process.env.AWS_WEB_IDENTITY_TOKEN_FILE = tokenFile
-    process.env.AWS_REGION = 'us-east-1'
-    process.env.AWS_ROLE_ARN = 'arn:aws:iam::123456789012:role/test-role'
-    process.env.AWS_ROLE_SESSION_NAME = 'test-session'
-
+  // Records `count` POSTs to the STS root. `.post('/')` matches a request target
+  // of exactly `/`: a request that carries a query string (the old behaviour)
+  // does not match, and the provider fails with a nock "no match" error.
+  function interceptSts(count, expirationFor) {
     const requests = []
     const scope = Nock(STS_ORIGIN)
       .post('/')
+      .times(count)
       .reply(function (uri, requestBody) {
         requests.push({ uri, headers: this.req.headers, body: requestBody })
-        return [200, successXml(new Date(Date.now() + 3600_000).toISOString())]
+        return [200, successXml(expirationFor(requests.length))]
       })
+    return { scope, requests }
+  }
+
+  async function configure(token) {
+    await fs.writeFile(tokenFile, token)
+    process.env.AWS_WEB_IDENTITY_TOKEN_FILE = tokenFile
+    process.env.AWS_REGION = 'us-east-1'
+    process.env.AWS_ROLE_ARN = ROLE_ARN
+    process.env.AWS_ROLE_SESSION_NAME = 'test-session'
+  }
+
+  async function fetchWithToken(token) {
+    await configure(token)
+
+    const { scope, requests } = interceptSts(1, expiresInAnHour)
 
     const Provider = loadProvider()
     const credentials = await new Provider({}).getCredentials()
@@ -127,13 +143,13 @@ describe('IamAwsProvider — web identity token file (IRSA)', () => {
     assert.strictEqual(request.uri, '/')
     assert.ok(!request.uri.includes('WebIdentityToken'), `token leaked into the URL: ${request.uri}`)
 
-    assert.strictEqual(request.headers['content-type'], 'application/x-www-form-urlencoded')
+    assert.strictEqual(request.headers['content-type'], 'application/x-www-form-urlencoded; charset=utf-8')
 
     assert.strictEqual(typeof request.body, 'string', 'expected a string request body')
     const params = new URLSearchParams(request.body)
     assert.strictEqual(params.get('Action'), 'AssumeRoleWithWebIdentity')
     assert.strictEqual(params.get('Version'), '2011-06-15')
-    assert.strictEqual(params.get('RoleArn'), 'arn:aws:iam::123456789012:role/test-role')
+    assert.strictEqual(params.get('RoleArn'), ROLE_ARN)
     assert.strictEqual(params.get('RoleSessionName'), 'test-session')
     assert.strictEqual(params.get('WebIdentityToken'), token)
     assert.strictEqual(request.headers['content-length'], String(Buffer.byteLength(request.body)))
@@ -151,5 +167,36 @@ describe('IamAwsProvider — web identity token file (IRSA)', () => {
 
     assert.strictEqual(request.uri, '/')
     assert.strictEqual(new URLSearchParams(request.body).get('WebIdentityToken'), token)
+  })
+
+  it('trims trailing newlines from the token file', async () => {
+    // A newline left in the token makes STS reject it as an invalid JWT.
+    for (const suffix of ['\n', '\r\n', '\n\n']) {
+      const { request } = await fetchWithToken(`header.payload.signature${suffix}`)
+      assert.strictEqual(new URLSearchParams(request.body).get('WebIdentityToken'), 'header.payload.signature')
+    }
+  })
+
+  it('re-reads the token file when the credentials are refreshed', async () => {
+    // The first response is already expired, so the second getCredentials() call
+    // on the same provider has to refresh instead of reusing the cached credentials.
+    const { scope, requests } = interceptSts(2, (n) =>
+      n === 1 ? new Date(Date.now() - 1000).toISOString() : expiresInAnHour(),
+    )
+
+    const Provider = loadProvider()
+    const provider = new Provider({})
+
+    await configure('first.token.value')
+    await provider.getCredentials()
+
+    // The projected token is rotated in place between the two calls.
+    await fs.writeFile(tokenFile, 'second.token.value')
+    await provider.getCredentials()
+    scope.done()
+
+    assert.strictEqual(requests.length, 2, 'expected the expired credentials to be refreshed')
+    assert.strictEqual(new URLSearchParams(requests[0].body).get('WebIdentityToken'), 'first.token.value')
+    assert.strictEqual(new URLSearchParams(requests[1].body).get('WebIdentityToken'), 'second.token.value')
   })
 })

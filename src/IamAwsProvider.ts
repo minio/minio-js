@@ -93,7 +93,9 @@ export class IamAwsProvider extends CredentialProvider {
   }
 
   private async fetchCredentialsUsingTokenFile(tokenFile: string): Promise<Credentials> {
-    const token = await fs.readFile(tokenFile, { encoding: 'utf8' })
+    // Read on every call, so a rotated token is picked up on refresh. Token files
+    // often end with a newline, which STS rejects as an invalid JWT.
+    const token = (await fs.readFile(tokenFile, { encoding: 'utf8' })).trim()
     const region = process.env.AWS_REGION
     const stsEndpoint = new URL(region ? `https://sts.${region}.amazonaws.com` : 'https://sts.amazonaws.com')
 
@@ -116,18 +118,18 @@ export class IamAwsProvider extends CredentialProvider {
     }
 
     bodyParams.set('WebIdentityToken', token)
-    bodyParams.sort()
 
     const requestBody = bodyParams.toString()
 
     const requestOptions = {
       hostname: hostValue,
       port: portValue,
-      path: stsEndpoint.pathname,
+      // Path only, no query string: the request target must stay free of the bearer token.
+      path: stsEndpoint.pathname || '/',
       protocol: stsEndpoint.protocol,
       method: 'POST',
       headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
         'Content-Length': Buffer.byteLength(requestBody).toString(),
       },
       agent: this.transportAgent,
