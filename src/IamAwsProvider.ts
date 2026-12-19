@@ -99,33 +99,42 @@ export class IamAwsProvider extends CredentialProvider {
 
     const hostValue = stsEndpoint.hostname
     const portValue = stsEndpoint.port
-    const qryParams = new URLSearchParams({
+    // STS expects the AssumeRoleWithWebIdentity parameters as a form-urlencoded
+    // POST body. They must not be placed in the query string: the bearer token
+    // would end up in proxy/access logs, and tokens longer than the HTTP
+    // request-line limit (STS allows up to 20,000 characters) would be rejected.
+    const bodyParams = new URLSearchParams({
       Action: 'AssumeRoleWithWebIdentity',
       Version: '2011-06-15',
     })
 
     const roleArn = process.env.AWS_ROLE_ARN
     if (roleArn) {
-      qryParams.set('RoleArn', roleArn)
+      bodyParams.set('RoleArn', roleArn)
       const roleSessionName = process.env.AWS_ROLE_SESSION_NAME
-      qryParams.set('RoleSessionName', roleSessionName ? roleSessionName : Date.now().toString())
+      bodyParams.set('RoleSessionName', roleSessionName ? roleSessionName : Date.now().toString())
     }
 
-    qryParams.set('WebIdentityToken', token)
-    qryParams.sort()
+    bodyParams.set('WebIdentityToken', token)
+    bodyParams.sort()
+
+    const requestBody = bodyParams.toString()
 
     const requestOptions = {
       hostname: hostValue,
       port: portValue,
-      path: `${stsEndpoint.pathname}?${qryParams.toString()}`,
+      path: stsEndpoint.pathname,
       protocol: stsEndpoint.protocol,
       method: 'POST',
-      headers: {},
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': Buffer.byteLength(requestBody).toString(),
+      },
       agent: this.transportAgent,
     } satisfies http.RequestOptions
 
     const transport = stsEndpoint.protocol === 'http:' ? http : https
-    const res = await request(transport, requestOptions, null)
+    const res = await request(transport, requestOptions, requestBody)
     const body = await readAsString(res)
 
     const assumeRoleResponse: AssumeRoleResponse = parseXml(body)
