@@ -171,9 +171,11 @@ export function isValidBucketName(bucket: unknown) {
   if (/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/.test(bucket)) {
     return false
   }
-  // bucket should begin with alphabet/number and end with alphabet/number,
-  // with alphabet/number/.- in the middle.
-  if (/^[a-z0-9][a-z0-9.-]+[a-z0-9]$/.test(bucket)) {
+  // bucket is a sequence of period-separated labels. every label should begin
+  // with alphabet/number and end with alphabet/number, with alphabet/number/-
+  // in the middle. this rejects a period adjacent to a hyphen (e.g. `my.-bucket`
+  // or `my-.bucket`), which would make a label begin or end with a hyphen.
+  if (/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(bucket)) {
     return true
   }
   return false
