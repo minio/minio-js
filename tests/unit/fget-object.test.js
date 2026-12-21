@@ -15,6 +15,7 @@
 import * as assert from 'node:assert'
 import { once } from 'node:events'
 import * as fs from 'node:fs/promises'
+import * as http from 'node:http'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
@@ -45,63 +46,101 @@ describe('fGetObject (#1005)', () => {
     return instance
   }
 
-  it('resumes a shared part file only once across clients and lets other destinations proceed', async () => {
-    await fs.writeFile(file, 'old')
-    await fs.writeFile(part, 'AB')
+  async function checkSharedPart(target, alias, other) {
+    const partial = `${target}.${Buffer.from(etag).toString('base64')}.part.minio`
+    await fs.writeFile(target, 'old')
+    await fs.writeFile(partial, 'AB')
     const offsets = []
     const firstBody = new PassThrough()
-    const secondBody = new PassThrough()
     function download(destination, body) {
       return client(async (bucket, object, offset) => {
         offsets.push(offset)
-        return offset === 2 ? body : Readable.from([data.slice(offset)])
+        return body ?? Readable.from([data.slice(offset)])
       }).fGetObject('bucket', 'object', destination)
     }
 
-    const first = download(file, firstBody)
+    const first = download(target, firstBody)
     await once(firstBody, 'resume')
-    const alias = `${dir}${path.sep}.${path.sep}file`
-    const results = Promise.allSettled([first, download(alias, secondBody)])
+    const results = Promise.allSettled([first, download(alias)])
 
     // Keep the first transfer open while an unrelated download finishes.
-    const other = path.join(dir, 'other')
+    let during
     try {
-      await client(async () => Readable.from([data])).fGetObject('bucket', 'object', other)
-      assert.strictEqual(await fs.readFile(other, 'utf8'), data)
-      assert.strictEqual(await fs.readFile(file, 'utf8'), 'old')
+      await client(async () => Readable.from(['123456'])).fGetObject('bucket', 'object', other)
+      during = await fs.readFile(target, 'utf8')
     } finally {
       firstBody.end('CDEF')
-      secondBody.end('CDEF')
     }
 
     const settled = await results
     assert.deepStrictEqual(offsets, [2, 0])
+    assert.strictEqual(during, 'old')
     assert.deepStrictEqual(settled, [
       { status: 'fulfilled', value: undefined },
       { status: 'fulfilled', value: undefined },
     ])
-    assert.strictEqual(await fs.readFile(file, 'utf8'), data)
+    assert.strictEqual(await fs.readFile(target, 'utf8'), data)
+    assert.strictEqual(await fs.readFile(other, 'utf8'), '123456')
+    await assert.rejects(fs.stat(partial), { code: 'ENOENT' })
+  }
+
+  it('resumes a shared part file only once across clients and lets other destinations proceed', async () => {
+    await checkSharedPart(file, `${dir}${path.sep}.${path.sep}file`, path.join(dir, 'other'))
     assert.deepStrictEqual((await fs.readdir(dir)).sort(), ['file', 'other'])
   })
 
-  it('keeps a queued relative path anchored to the original working directory', async () => {
+  it('keeps a queued relative path anchored and waits for the previous rename before checking metadata', async () => {
     const other = path.join(dir, 'other')
     await fs.mkdir(other)
     const previous = process.cwd()
     const firstBody = new PassThrough()
     try {
       process.chdir(dir)
-      const first = client(async () => firstBody).fGetObject('bucket', 'object', file)
+      const target = path.join(dir, 'new', 'file')
+      const first = client(async () => firstBody).fGetObject('bucket', 'object', target)
       await once(firstBody, 'resume')
-      const next = client(async () => Readable.from(['123456'])).fGetObject('bucket', 'object', 'file')
+      const second = client(async () => Readable.from(['123456']))
+      second.statObject = async () => {
+        assert.strictEqual(await fs.readFile(target, 'utf8'), data)
+        return { etag, size: data.length }
+      }
+      const next = second.fGetObject('bucket', 'object', path.join('new', 'file'))
       process.chdir(other)
       firstBody.end(data)
       await Promise.all([first, next])
     } finally {
       process.chdir(previous)
     }
-    assert.strictEqual(await fs.readFile(file, 'utf8'), '123456')
+    assert.strictEqual(await fs.readFile(path.join(dir, 'new', 'file'), 'utf8'), '123456')
     assert.deepStrictEqual(await fs.readdir(other), [])
+  })
+
+  it('shares the part file when a directory symlink names the same destination', async () => {
+    const shared = path.join(dir, 'shared')
+    const link = path.join(dir, 'link')
+    await fs.mkdir(shared)
+    await fs.symlink(shared, link, 'junction')
+    await checkSharedPart(path.join(shared, 'file'), path.join(link, 'file'), file)
+  })
+
+  if (process.platform !== 'win32') {
+    it('follows a symlink before .. without blocking the unrelated lexical path', async () => {
+      const shared = path.join(dir, 'shared')
+      const child = path.join(shared, 'child')
+      const link = path.join(dir, 'link')
+      await fs.mkdir(child, { recursive: true })
+      await fs.symlink(child, link)
+      await checkSharedPart(path.join(shared, 'file'), `${link}/../file`, file)
+    })
+  }
+
+  it('does not create missing directories before checking access to the object', async () => {
+    const denied = client(async () => assert.fail('a failed stat needs no GET'))
+    denied.statObject = async () => {
+      throw new Error('Access denied')
+    }
+    await assert.rejects(denied.fGetObject('bucket', 'object', path.join(dir, 'missing', 'file')), /Access denied/)
+    assert.deepStrictEqual(await fs.readdir(dir), [])
   })
 
   it('restarts an oversized part only after the request succeeds', async () => {
@@ -150,6 +189,103 @@ describe('fGetObject (#1005)', () => {
       assert.rejects(denied.fGetObject('bucket', 'object', file), /Access denied/),
     ])
     assert.strictEqual(await fs.readFile(file, 'utf8'), data)
+  })
+
+  // Return the original metadata, then replace the object before the GET.
+  async function downloadReplacement(tagged) {
+    let headers
+    const server = http.createServer((req, res) => {
+      res.setHeader('Connection', 'close')
+      if (req.method === 'HEAD') {
+        res.setHeader('Content-Length', data.length)
+        if (tagged) {
+          res.setHeader('ETag', `"${etag}"`)
+        }
+        return res.end()
+      }
+      headers = req.headers
+      if (headers['if-match'] === `"${etag}"`) {
+        res.writeHead(412, { 'Content-Type': 'application/xml' })
+        return res.end('<Error><Code>PreconditionFailed</Code></Error>')
+      }
+      res.statusCode = headers.range ? 206 : 200
+      res.end(headers.range ? '3456' : '123456')
+    })
+
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const instance = new Client({
+        endPoint: '127.0.0.1',
+        port: server.address().port,
+        region: 'us-east-1',
+        useSSL: false,
+      })
+      const download = instance.fGetObject('bucket', 'object', file)
+      if (tagged) {
+        await assert.rejects(download, { code: 'PreconditionFailed' })
+      } else {
+        await download
+      }
+      return headers
+    } finally {
+      await new Promise((resolve) => server.close(resolve))
+    }
+  }
+
+  for (const [name, initial, range] of [
+    ['fresh download', undefined, undefined],
+    ['resume', 'AB', 'bytes=2-'],
+    ['oversized restart', 'ABCDEFCDEF', undefined],
+  ]) {
+    it(`rejects a changed object before writing the part (${name})`, async () => {
+      await fs.writeFile(file, 'old')
+      if (initial) {
+        await fs.writeFile(part, initial)
+      }
+      const headers = await downloadReplacement(true)
+      assert.strictEqual(headers.range, range)
+      assert.strictEqual(await fs.readFile(file, 'utf8'), 'old')
+      if (initial) {
+        assert.strictEqual(await fs.readFile(part, 'utf8'), initial)
+      } else {
+        assert.deepStrictEqual(await fs.readdir(dir), ['file'])
+      }
+    })
+  }
+
+  for (const stale of ['AB', 'ABCDEF']) {
+    it(`ignores an untagged ${stale.length}-byte part when the server omits the ETag`, async () => {
+      await fs.writeFile(`${file}..part.minio`, stale)
+      const headers = await downloadReplacement(false)
+      assert.strictEqual(headers?.['if-match'], undefined)
+      assert.strictEqual(headers?.range, undefined)
+      assert.strictEqual(await fs.readFile(file, 'utf8'), '123456')
+    })
+  }
+
+  it('keeps the file precondition separate from version and encryption options', async () => {
+    await fs.writeFile(part, 'AB')
+    const opts = Object.freeze({ versionId: 'v2', SSECustomerAlgorithm: 'AES256' })
+    const instance = new Client({ endPoint: 'localhost' })
+    instance.statObject = async () => ({ etag, size: data.length })
+    const requests = []
+    instance.makeRequestAsync = async (request) => {
+      requests.push(request)
+      return Readable.from(['CDEF'])
+    }
+
+    await instance.fGetObject('bucket', 'object', file, opts)
+    const direct = await instance.getPartialObject('bucket', 'object', 2, 0, opts)
+    direct.destroy()
+
+    const [download, partial] = requests
+    assert.strictEqual(await fs.readFile(file, 'utf8'), data)
+    assert.strictEqual(new URLSearchParams(download.query).get('versionId'), 'v2')
+    assert.strictEqual(download.query, partial.query)
+    assert.strictEqual(partial.headers['X-Amz-Server-Side-Encryption-Customer-Algorithm'], 'AES256')
+    assert.strictEqual(partial.headers['if-match'], undefined)
+    assert.deepStrictEqual(download.headers, { ...partial.headers, 'if-match': `"${etag}"` })
   })
 
   it('does not open a part file if the GET fails', async () => {

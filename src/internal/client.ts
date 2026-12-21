@@ -138,8 +138,26 @@ import * as xmlParsers from './xml-parser.ts'
 
 const xml = new xml2js.Builder({ renderOpts: { pretty: false }, headless: true })
 
+// Keep the file download precondition out of the public GET options and query string.
+const fileETag = Symbol('fileETag')
+
 // Clients writing to the same destination share a resumable part file.
 const pendingDownloads = new Map<string, Promise<void>>()
+
+async function queueDownload(stage: 'request' | 'file', target: string, download: () => Promise<void>): Promise<void> {
+  // Keep the two stages separate even when the given path is already canonical.
+  const key = `${stage}:${process.platform === 'win32' ? target.toLowerCase() : target}`
+  const previous = pendingDownloads.get(key) ?? Promise.resolve()
+  const current = previous.then(download, download)
+  pendingDownloads.set(key, current)
+  try {
+    await current
+  } finally {
+    if (pendingDownloads.get(key) === current) {
+      pendingDownloads.delete(key)
+    }
+  }
+}
 
 // will be replaced by bundler.
 const Package = { version: process.env.MINIO_JS_PACKAGE_VERSION || 'development' }
@@ -1141,6 +1159,9 @@ export class TypedClient {
         ...prependXAMZMeta(sseHeaders),
         ...headers,
       }
+      if (fileETag in getOpts) {
+        headers['if-match'] = `"${getOpts[fileETag]}"`
+      }
     }
 
     const expectedStatusCodes = [200]
@@ -1173,31 +1194,36 @@ export class TypedClient {
       throw new TypeError('filePath should be of type "string"')
     }
 
-    const destination = path.resolve(filePath)
     // Anchor relative paths before waiting, without resolving ".." across POSIX symlinks.
-    let target = destination
-    if (process.platform !== 'win32') {
-      target = path.isAbsolute(filePath) ? filePath : `${process.cwd()}/${filePath}`
+    let target = filePath
+    if (process.platform === 'win32') {
+      target = path.resolve(filePath)
+    } else if (!path.isAbsolute(filePath)) {
+      target = `${process.cwd()}/${filePath}`
     }
 
-    const download = async (): Promise<void> => {
-      const objStat = await this.statObject(bucketName, objectName, getOpts)
+    const download = async (objStat: BucketItemStat): Promise<void> => {
       const encodedEtag = Buffer.from(objStat.etag).toString('base64')
       const partFile = `${target}.${encodedEtag}.part.minio`
 
-      await fsp.mkdir(path.dirname(target), { recursive: true })
-
-      const part = await fsp.stat(partFile).catch((err: NodeJS.ErrnoException) => {
-        if (err.code === 'ENOENT') {
-          return undefined
-        }
-        throw err
-      })
+      // Without a tag, even a complete part could belong to another object.
+      const part = objStat.etag
+        ? await fsp.stat(partFile).catch((err: NodeJS.ErrnoException) => {
+            if (err.code === 'ENOENT') {
+              return undefined
+            }
+            throw err
+          })
+        : undefined
 
       if (part?.size !== objStat.size) {
         // Concurrent writes in earlier versions could leave a part larger than the object.
         const offset = part && part.size < objStat.size ? part.size : 0
-        const downloadStream = await this.getPartialObject(bucketName, objectName, offset, 0, getOpts)
+        // Even the first GET can leave a partial file that a later call will resume.
+        const downloadOpts = objStat.etag
+          ? Object.defineProperty({ ...getOpts }, fileETag, { value: objStat.etag })
+          : getOpts
+        const downloadStream = await this.getPartialObject(bucketName, objectName, offset, 0, downloadOpts)
         await streamPromise.pipeline(downloadStream, fs.createWriteStream(partFile, { flags: offset ? 'a' : 'w' }))
 
         if ((await fsp.stat(partFile)).size !== objStat.size) {
@@ -1208,18 +1234,15 @@ export class TypedClient {
       await fsp.rename(partFile, target)
     }
 
-    const key = process.platform === 'win32' ? destination.toLowerCase() : destination
-    const previous = pendingDownloads.get(key) ?? Promise.resolve()
-    // Run this caller's own request after the previous one settles, even if it failed.
-    const current = previous.then(download, download)
-    pendingDownloads.set(key, current)
-    try {
-      await current
-    } finally {
-      if (pendingDownloads.get(key) === current) {
-        pendingDownloads.delete(key)
-      }
-    }
+    // Reserve this path before asynchronous lookups can reorder calls, including retries.
+    await queueDownload('request', target, async () => {
+      const objStat = await this.statObject(bucketName, objectName, getOpts)
+      const directory = path.dirname(target)
+      await fsp.mkdir(directory, { recursive: true })
+      // Directory aliases share a part file. Rename replaces the final entry, even if it is a symlink.
+      const destination = path.join(await fsp.realpath(directory), path.basename(target))
+      await queueDownload('file', destination, () => download(objStat))
+    })
   }
 
   /**

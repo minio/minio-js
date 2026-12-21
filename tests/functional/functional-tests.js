@@ -1025,7 +1025,7 @@ describe('functional tests', function () {
         client
           .putObject(bucketName, _5mbObjectName, stream, _5mb.length, {})
           .then((resp) => {
-            etag = resp
+            etag = resp.etag
             done()
           })
           .catch(done)
@@ -1036,12 +1036,13 @@ describe('functional tests', function () {
       (done) => {
         var bufPart = Buffer.alloc(_100kb.length)
         _5mb.copy(bufPart, 0, 0, _100kb.length)
-        var tmpFile = `${tmpDir}/${_5mbObjectName}.${etag}.part.minio`
+        var tmpFile = `${localFile}.${Buffer.from(etag).toString('base64')}.part.minio`
         // create a partial file
         fs.writeFileSync(tmpFile, bufPart)
         client
           .fGetObject(bucketName, _5mbObjectName, localFile)
           .then(() => {
+            assert.isFalse(fs.existsSync(tmpFile), 'the download must consume the existing part file')
             var md5sum = crypto.createHash('md5').update(fs.readFileSync(localFile)).digest('hex')
             if (md5sum === _5mbmd5) {
               return done()

@@ -978,9 +978,12 @@ dataStream.on('error', function (err) {
 
 Downloads and saves the object as a file in the local filesystem.
 If a download is interrupted, a later call can resume from `<filePath>.<base64-encoded ETag>.part.minio`.
+The SDK sends the ETag in `If-Match` so the server can reject a changed object before the SDK writes any bytes.
+Without an ETag, the SDK downloads the whole object and never reuses an existing part.
 The SDK restarts oversized parts from byte zero and renames the part file to `filePath` only after its size matches the object size.
 
-Calls to the same resolved path run one at a time, even across clients that share the same SDK module.
+Clients that share the same SDK module take turns writing to the same destination, including through directory symlinks.
+The SDK resolves the parent directory for coordination and replaces the named file on completion.
 Relative paths use the working directory at the time of the call.
 Use separate destinations or coordinate writes across processes and worker threads.
 
