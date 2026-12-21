@@ -89,6 +89,43 @@ describe('fGetObject (#1005)', () => {
     assert.deepStrictEqual((await fs.readdir(dir)).sort(), ['file', 'other'])
   })
 
+  for (const [name, alias] of [
+    ['file', './/file'],
+    ['file', 'FILE'],
+    ['caf\u00e9', 'cafe\u0301'],
+  ]) {
+    it(`keeps request order for ${alias} when the first metadata lookup is slow`, async () => {
+      const target = path.join(dir, name)
+      const destination = `${dir}/${alias}`
+      // The temporary directory can be on a case-sensitive or case-insensitive volume.
+      await fs.writeFile(target, 'first')
+      await fs.writeFile(destination, 'second')
+      const sameFile = (await fs.readFile(target, 'utf8')) === 'second'
+
+      const first = client(async () => Readable.from([data]))
+      first.statObject = async () => {
+        await new Promise((resolve) => setImmediate(resolve))
+        return { etag, size: data.length }
+      }
+      const second = client(async () => Readable.from(['123456']))
+      second.statObject = async () => {
+        assert.strictEqual(await fs.readFile(target, 'utf8'), data)
+        return { etag: 'other', size: data.length }
+      }
+
+      const results = await Promise.allSettled([
+        first.fGetObject('bucket', 'first', target),
+        second.fGetObject('bucket', 'second', destination),
+      ])
+      assert.deepStrictEqual(results, [
+        { status: 'fulfilled', value: undefined },
+        { status: 'fulfilled', value: undefined },
+      ])
+      assert.strictEqual(await fs.readFile(destination, 'utf8'), '123456')
+      assert.strictEqual(await fs.readFile(target, 'utf8'), sameFile ? '123456' : data)
+    })
+  }
+
   it('keeps a queued relative path anchored and waits for the previous rename before checking metadata', async () => {
     const other = path.join(dir, 'other')
     await fs.mkdir(other)

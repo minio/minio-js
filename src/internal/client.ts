@@ -146,7 +146,8 @@ const pendingDownloads = new Map<string, Promise<void>>()
 
 async function queueDownload(stage: 'request' | 'file', target: string, download: () => Promise<void>): Promise<void> {
   // Keep the two stages separate even when the given path is already canonical.
-  const key = `${stage}:${process.platform === 'win32' ? target.toLowerCase() : target}`
+  // Case and Unicode handling depend on the volume, not just the OS. Fold only the lock key.
+  const key = `${stage}:${target.normalize().toUpperCase()}`
   const previous = pendingDownloads.get(key) ?? Promise.resolve()
   const current = previous.then(download, download)
   pendingDownloads.set(key, current)
@@ -1235,7 +1236,12 @@ export class TypedClient {
     }
 
     // Reserve this path before asynchronous lookups can reorder calls, including retries.
-    await queueDownload('request', target, async () => {
+    // Ignore redundant separators and "." without resolving ".." across symlinks.
+    const request = target
+      .split(path.sep)
+      .filter((part) => part && part !== '.')
+      .join(path.sep)
+    await queueDownload('request', request, async () => {
       const objStat = await this.statObject(bucketName, objectName, getOpts)
       const directory = path.dirname(target)
       await fsp.mkdir(directory, { recursive: true })

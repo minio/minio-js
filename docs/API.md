@@ -984,6 +984,8 @@ The SDK restarts oversized parts from byte zero and renames the part file to `fi
 
 Clients that share the same SDK module take turns writing to the same destination, including through directory symlinks.
 The SDK resolves the parent directory for coordination and replaces the named file on completion.
+Paths differing only by case or Unicode normalization may also queue on case-sensitive filesystems.
+Each download still writes to the path supplied by the caller.
 Relative paths use the working directory at the time of the call.
 Use separate destinations or coordinate writes across processes and worker threads.
 
