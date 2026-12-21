@@ -156,6 +156,55 @@ function statDownloadPath(name: string) {
   })
 }
 
+function checkDownloadPart(file: fs.BigIntStats, expected?: fs.BigIntStats) {
+  if (!file.isFile() || file.nlink !== 1n) {
+    throw new Error('Expected a regular part file with no other links')
+  }
+  if (expected && (file.dev !== expected.dev || file.ino !== expected.ino)) {
+    throw new Error('The part file was replaced during the download')
+  }
+}
+
+async function writeDownloadPart(
+  name: string,
+  part: fs.BigIntStats | undefined,
+  offset: number,
+  response: stream.Readable,
+  onOpen: () => void,
+) {
+  // A response can fail while opening the file. Keep the queue reserved until the handle is closed.
+  let readError: Error | undefined
+  const rememberError = (err: Error) => {
+    readError = err
+  }
+  response.on('error', rememberError)
+  let handle: fs.promises.FileHandle | undefined
+  try {
+    const flags = part ? fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW ?? 0) : 'wx'
+    handle = await fsp.open(name, flags)
+    const current = await handle.stat({ bigint: true })
+    checkDownloadPart(current, part)
+    if (part && current.size !== part.size) {
+      throw new Error('The part file size changed during the download')
+    }
+    if (part && !offset && !readError && !response.destroyed) {
+      await handle.truncate()
+    }
+    if (readError || response.destroyed) {
+      throw readError ?? new Error('Download stream closed before the part file was ready')
+    }
+    onOpen()
+    await streamPromise.pipeline(response, fs.createWriteStream(name, { fd: handle, start: offset }))
+    return current
+  } catch (err) {
+    response.destroy()
+    throw err
+  } finally {
+    response.off('error', rememberError)
+    await handle?.close()
+  }
+}
+
 // Resolve existing parents without creating directories before the object access check.
 async function downloadDirectory(directory: string): Promise<string> {
   let suffix = ''
@@ -1328,29 +1377,24 @@ export class TypedClient {
       const suffix = `.${Buffer.from(objStat.etag).toString('base64')}.part.minio`
       const partFile = target + suffix
 
+      const part = await statDownloadPath(partFile)
+      if (part) {
+        checkDownloadPart(part)
+      }
       // Without a tag, even a complete part could belong to another object.
-      const part = objStat.etag
-        ? await fsp.stat(partFile).catch((err: NodeJS.ErrnoException) => {
-            if (err.code === 'ENOENT') {
-              return undefined
-            }
-            throw err
-          })
-        : undefined
-
-      if (part?.size !== objStat.size) {
+      const size = objStat.etag && part ? Number(part.size) : undefined
+      if (size !== objStat.size) {
         // Concurrent writes in earlier versions could leave a part larger than the object.
-        const offset = part && part.size < objStat.size ? part.size : 0
+        const offset = size !== undefined && size < objStat.size ? size : 0
         // Even the first GET can leave a partial file that a later call will resume.
         const downloadOpts = objStat.etag
           ? Object.defineProperty({ ...getOpts }, fileETag, { value: objStat.etag })
           : getOpts
         const downloadStream = await this.getPartialObject(bucketName, objectName, offset, 0, downloadOpts)
-        const partStream = fs.createWriteStream(partFile, { flags: offset ? 'a' : 'w' })
-        partStream.once('open', () => onOpen(suffix))
-        await streamPromise.pipeline(downloadStream, partStream)
-
-        if ((await fsp.stat(partFile)).size !== objStat.size) {
+        const written = await writeDownloadPart(partFile, part, offset, downloadStream, () => onOpen(suffix))
+        const completed = await fsp.lstat(partFile, { bigint: true })
+        checkDownloadPart(completed, written)
+        if (Number(completed.size) !== objStat.size) {
           throw new Error('Size mismatch between downloaded file and the object')
         }
       }

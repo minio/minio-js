@@ -240,6 +240,104 @@ describe('fGetObject (#1005)', () => {
     assert.deepStrictEqual(await fs.readdir(dir), [])
   })
 
+  for (const [name, contents, tag] of [
+    ['short', 'AB', etag],
+    ['complete', data, etag],
+    ['oversized', 'ABCDEFCDEF', etag],
+    ['untagged', 'AB', ''],
+  ]) {
+    it(`leaves both names of a hard-linked ${name} part untouched`, async () => {
+      const other = path.join(dir, 'other')
+      const partial = tag ? part : `${file}..part.minio`
+      await fs.writeFile(file, 'old')
+      await fs.writeFile(other, contents)
+      await fs.link(other, partial)
+
+      const instance = client(async (bucket, object, offset) => Readable.from([data.slice(offset)]))
+      instance.statObject = async () => ({ etag: tag, size: data.length })
+      const run = () => instance.fGetObject('bucket', 'object', file)
+      await assert.rejects(run(), /part file/)
+
+      assert.strictEqual(await fs.readFile(other, 'utf8'), contents)
+      assert.strictEqual(await fs.readFile(file, 'utf8'), 'old')
+      assert.strictEqual(await fs.readFile(partial, 'utf8'), contents)
+
+      await fs.unlink(partial)
+      await run()
+      assert.strictEqual(await fs.readFile(file, 'utf8'), data)
+    })
+  }
+
+  if (process.platform !== 'win32') {
+    it('leaves a symlink at the part file untouched', async () => {
+      const other = path.join(dir, 'other')
+      await fs.writeFile(other, 'AB')
+      await fs.symlink(other, part)
+      const instance = client(async () => Readable.from(['CDEF']))
+
+      await assert.rejects(instance.fGetObject('bucket', 'object', file), /part file/)
+      assert.strictEqual(await fs.readFile(other, 'utf8'), 'AB')
+      assert.strictEqual(await fs.readlink(part), other)
+      await assert.rejects(fs.stat(file), { code: 'ENOENT' })
+    })
+  }
+
+  for (const existing of [false, true]) {
+    it(`leaves a part ${existing ? 'replaced' : 'created'} during GET untouched`, async () => {
+      if (existing) {
+        await fs.writeFile(part, 'AB')
+      }
+      const body = Readable.from([data])
+      const instance = client(async () => {
+        if (existing) {
+          await fs.rename(part, path.join(dir, 'saved'))
+        }
+        await fs.writeFile(part, 'CD')
+        return body
+      })
+
+      await assert.rejects(instance.fGetObject('bucket', 'object', file), existing ? /part file/ : { code: 'EEXIST' })
+      assert.strictEqual(body.destroyed, true)
+      assert.strictEqual(await fs.readFile(part, 'utf8'), 'CD')
+      await assert.rejects(fs.stat(file), { code: 'ENOENT' })
+    })
+  }
+
+  it('does not rename a replacement part when a download finishes', async () => {
+    const body = new PassThrough()
+    const download = client(async () => body).fGetObject('bucket', 'object', file)
+    await once(body, 'resume')
+    try {
+      await fs.rename(part, path.join(dir, 'saved'))
+      await fs.writeFile(part, '123456')
+    } finally {
+      body.end(data)
+    }
+
+    await assert.rejects(download, /part file/)
+    assert.strictEqual(await fs.readFile(part, 'utf8'), '123456')
+    await assert.rejects(fs.stat(file), { code: 'ENOENT' })
+  })
+
+  it('leaves an oversized part intact if the response fails while opening it', async () => {
+    await fs.writeFile(part, 'ABCDEFCDEF')
+    const failed = client(async () => {
+      const body = new PassThrough()
+      process.nextTick(() => body.destroy(new Error('Read failed')))
+      return body
+    })
+    const retry = client(async () => {
+      assert.strictEqual(await fs.readFile(part, 'utf8'), 'ABCDEFCDEF')
+      return Readable.from([data])
+    })
+
+    await Promise.all([
+      assert.rejects(failed.fGetObject('bucket', 'object', file), /Read failed/),
+      retry.fGetObject('bucket', 'object', file),
+    ])
+    assert.strictEqual(await fs.readFile(file, 'utf8'), data)
+  })
+
   it('restarts an oversized part only after the request succeeds', async () => {
     await fs.writeFile(file, 'old')
     await fs.writeFile(part, 'ABCDEFCDEF')

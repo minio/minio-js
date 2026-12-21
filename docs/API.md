@@ -981,6 +981,8 @@ If a download is interrupted, a later call can resume from `<filePath>.<base64-e
 The SDK sends the ETag in `If-Match` so the server can reject a changed object before the SDK writes any bytes.
 Without an ETag, the SDK downloads the whole object and never reuses an existing part.
 The SDK restarts oversized parts from byte zero and renames the part file to `filePath` only after its size matches the object size.
+An existing part must be a regular file with a single link.
+The SDK rejects symbolic links and files with multiple hard links before downloading data or replacing the destination.
 
 Clients that share the same SDK module take turns writing to the same destination, including through directory symlinks.
 The SDK resolves parent directories in advance so calls to the same destination keep their order even if the first metadata request is slow.
