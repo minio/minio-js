@@ -142,19 +142,89 @@ const xml = new xml2js.Builder({ renderOpts: { pretty: false }, headless: true }
 const fileETag = Symbol('fileETag')
 
 // Clients writing to the same destination share a resumable part file.
-const pendingDownloads = new Map<string, Promise<void>>()
+type PendingDownload = { target: string; opened: Promise<string>; done: Promise<void> }
+type DownloadGroup = { queues: Set<PendingDownload[]>; ready: Promise<void>; count: number }
+const pendingDownloads = new Map<string, DownloadGroup>()
 
-async function queueDownload(stage: 'request' | 'file', target: string, download: () => Promise<void>): Promise<void> {
-  // Keep the two stages separate even when the given path is already canonical.
-  // Case and Unicode handling depend on the volume, not just the OS. Fold only the lock key.
+async function sameDestination(target: string, queue: PendingDownload[]): Promise<boolean> {
+  // Compare against the active part, even when a retry is queued under another alias.
+  while (queue[0]) {
+    const active = queue[0]
+    if (target === active.target) {
+      return true
+    }
+    // Complete parts and failed requests may never open a write stream.
+    const suffix = await Promise.race([active.opened, active.done])
+    if (!suffix) {
+      continue
+    }
+    const stat = (name: string) =>
+      fsp.lstat(name + suffix, { bigint: true }).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOENT') {
+          throw err
+        }
+        return undefined
+      })
+
+    try {
+      // Check the active name last. A concurrent rename can remove the part.
+      const candidate = await stat(target)
+      const part = await stat(active.target)
+      if (!part || queue[0] !== active) {
+        await active.done
+        continue
+      }
+      return !!candidate && part.dev === candidate.dev && part.ino === candidate.ino
+    } catch {
+      // If we cannot tell whether the paths alias, keep writes serialized.
+      return true
+    }
+  }
+  return false
+}
+
+async function queueDownload(
+  stage: 'request' | 'file',
+  target: string,
+  opened: Promise<string>,
+  download: () => Promise<void>,
+): Promise<void> {
   const key = `${stage}:${target.normalize().toUpperCase()}`
-  const previous = pendingDownloads.get(key) ?? Promise.resolve()
-  const current = previous.then(download, download)
-  pendingDownloads.set(key, current)
+  const group = pendingDownloads.get(key) ?? {
+    queues: new Set<PendingDownload[]>(),
+    ready: Promise.resolve(),
+    count: 0,
+  }
+  pendingDownloads.set(key, group)
+  group.count++
+
+  // Resolve ambiguous names in call order. Only downloads sharing a queue wait for the previous rename.
+  const scheduled = group.ready.then(async () => {
+    let queue: PendingDownload[] = []
+    for (const existing of group.queues) {
+      if (await sameDestination(target, existing)) {
+        queue = existing
+        break
+      }
+    }
+    const previous = queue[queue.length - 1]
+    const current = (previous?.done ?? Promise.resolve()).then(download)
+    const finish = () => {
+      queue.shift()
+      if (queue.length === 0) {
+        group.queues.delete(queue)
+      }
+    }
+    queue.push({ target, opened, done: current.then(finish, finish) })
+    group.queues.add(queue)
+    return { current }
+  })
+  group.ready = scheduled.then(() => undefined)
   try {
+    const { current } = await scheduled
     await current
   } finally {
-    if (pendingDownloads.get(key) === current) {
+    if (--group.count === 0) {
       pendingDownloads.delete(key)
     }
   }
@@ -1203,9 +1273,13 @@ export class TypedClient {
       target = `${process.cwd()}/${filePath}`
     }
 
+    let onOpen!: (suffix: string) => void
+    const opened = new Promise<string>((resolve) => {
+      onOpen = resolve
+    })
     const download = async (objStat: BucketItemStat): Promise<void> => {
-      const encodedEtag = Buffer.from(objStat.etag).toString('base64')
-      const partFile = `${target}.${encodedEtag}.part.minio`
+      const suffix = `.${Buffer.from(objStat.etag).toString('base64')}.part.minio`
+      const partFile = target + suffix
 
       // Without a tag, even a complete part could belong to another object.
       const part = objStat.etag
@@ -1225,7 +1299,9 @@ export class TypedClient {
           ? Object.defineProperty({ ...getOpts }, fileETag, { value: objStat.etag })
           : getOpts
         const downloadStream = await this.getPartialObject(bucketName, objectName, offset, 0, downloadOpts)
-        await streamPromise.pipeline(downloadStream, fs.createWriteStream(partFile, { flags: offset ? 'a' : 'w' }))
+        const partStream = fs.createWriteStream(partFile, { flags: offset ? 'a' : 'w' })
+        partStream.once('open', () => onOpen(suffix))
+        await streamPromise.pipeline(downloadStream, partStream)
 
         if ((await fsp.stat(partFile)).size !== objStat.size) {
           throw new Error('Size mismatch between downloaded file and the object')
@@ -1236,18 +1312,15 @@ export class TypedClient {
     }
 
     // Reserve this path before asynchronous lookups can reorder calls, including retries.
-    // Ignore redundant separators and "." without resolving ".." across symlinks.
-    const request = target
-      .split(path.sep)
-      .filter((part) => part && part !== '.')
-      .join(path.sep)
-    await queueDownload('request', request, async () => {
+    // Collapse redundant separators and "." without resolving ".." across POSIX symlinks.
+    const request = process.platform === 'win32' ? target : target.replace(/\/(?:\.?\/)+/g, '/')
+    await queueDownload('request', request, opened, async () => {
       const objStat = await this.statObject(bucketName, objectName, getOpts)
       const directory = path.dirname(target)
       await fsp.mkdir(directory, { recursive: true })
       // Directory aliases share a part file. Rename replaces the final entry, even if it is a symlink.
       const destination = path.join(await fsp.realpath(directory), path.basename(target))
-      await queueDownload('file', destination, () => download(objStat))
+      await queueDownload('file', destination, opened, () => download(objStat))
     })
   }
 

@@ -94,13 +94,37 @@ describe('fGetObject (#1005)', () => {
     ['file', 'FILE'],
     ['caf\u00e9', 'cafe\u0301'],
   ]) {
-    it(`keeps request order for ${alias} when the first metadata lookup is slow`, async () => {
+    it(`orders aliases but permits independent transfers for ${name} and ${alias}`, async () => {
       const target = path.join(dir, name)
       const destination = `${dir}/${alias}`
       // The temporary directory can be on a case-sensitive or case-insensitive volume.
       await fs.writeFile(target, 'first')
       await fs.writeFile(destination, 'second')
       const sameFile = (await fs.readFile(target, 'utf8')) === 'second'
+      if (!sameFile) {
+        // A retry under another spelling must leave the active part visible to other callers.
+        const upper = path.join(dir, name.toUpperCase())
+        const aliasOfTarget = (await fs.readFile(upper, 'utf8').catch(() => undefined)) === 'first'
+        const retryPath = aliasOfTarget ? upper : `${dir}/./${name}`
+        await fs.unlink(target)
+        await fs.unlink(destination)
+        const body = new PassThrough()
+        const first = client(async () => body).fGetObject('bucket', 'first', target)
+        const queued = client(async () => Readable.from(['retry!']))
+        queued.statObject = async () => ({ etag: 'retry', size: data.length })
+        const retry = queued.fGetObject('bucket', 'retry', retryPath)
+        const second = client(async () => Readable.from(['123456'])).fGetObject('bucket', 'second', destination)
+        try {
+          await second
+          assert.strictEqual(await fs.readFile(destination, 'utf8'), '123456')
+          await assert.rejects(fs.stat(target), { code: 'ENOENT' })
+        } finally {
+          body.end(data)
+          await Promise.all([first, retry])
+        }
+        assert.strictEqual(await fs.readFile(target, 'utf8'), 'retry!')
+        return
+      }
 
       const first = client(async () => Readable.from([data]))
       first.statObject = async () => {
@@ -122,7 +146,7 @@ describe('fGetObject (#1005)', () => {
         { status: 'fulfilled', value: undefined },
       ])
       assert.strictEqual(await fs.readFile(destination, 'utf8'), '123456')
-      assert.strictEqual(await fs.readFile(target, 'utf8'), sameFile ? '123456' : data)
+      assert.strictEqual(await fs.readFile(target, 'utf8'), '123456')
     })
   }
 
