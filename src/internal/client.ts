@@ -138,6 +138,194 @@ import * as xmlParsers from './xml-parser.ts'
 
 const xml = new xml2js.Builder({ renderOpts: { pretty: false }, headless: true })
 
+// Keep the file download precondition out of the public GET options and query string.
+const fileETag = Symbol('fileETag')
+
+// Clients writing to the same destination share a resumable part file.
+type PendingDownload = { target: string; opened: Promise<string>; done: Promise<void> }
+type DownloadGroup = { queues: Set<PendingDownload[]>; ready: Promise<void>; count: number }
+const pendingDownloads = new Map<string, DownloadGroup>()
+const pendingDirectories = new Map<string, Promise<void>>()
+
+function statDownloadPath(name: string) {
+  return fsp.lstat(name, { bigint: true }).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== 'ENOENT') {
+      throw err
+    }
+    return undefined
+  })
+}
+
+function checkDownloadPart(file: fs.BigIntStats, expected?: fs.BigIntStats) {
+  if (!file.isFile() || file.nlink !== 1n) {
+    throw new Error('Expected a regular part file with no other links')
+  }
+  if (expected && (file.dev !== expected.dev || file.ino !== expected.ino)) {
+    throw new Error('The part file was replaced during the download')
+  }
+}
+
+async function writeDownloadPart(
+  name: string,
+  part: fs.BigIntStats | undefined,
+  offset: number,
+  response: stream.Readable,
+  onOpen: () => void,
+) {
+  // A response can fail while opening the file. Keep the queue reserved until the handle is closed.
+  let readError: Error | undefined
+  const rememberError = (err: Error) => {
+    readError = err
+  }
+  response.on('error', rememberError)
+  let handle: fs.promises.FileHandle | undefined
+  try {
+    const flags = part ? fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW ?? 0) : 'wx'
+    handle = await fsp.open(name, flags)
+    const current = await handle.stat({ bigint: true })
+    checkDownloadPart(current, part)
+    if (part && current.size !== part.size) {
+      throw new Error('The part file size changed during the download')
+    }
+    if (part && !offset && !readError && !response.destroyed) {
+      await handle.truncate()
+    }
+    if (readError || response.destroyed) {
+      throw readError ?? new Error('Download stream closed before the part file was ready')
+    }
+    onOpen()
+    await streamPromise.pipeline(response, fs.createWriteStream(name, { fd: handle, start: offset }))
+    return current
+  } catch (err) {
+    response.destroy()
+    throw err
+  } finally {
+    response.off('error', rememberError)
+    await handle?.close()
+  }
+}
+
+// Resolve existing parents without creating directories before the object access check.
+async function downloadDirectory(directory: string): Promise<string> {
+  let suffix = ''
+  for (;;) {
+    try {
+      return path.join(await fsp.realpath(directory), suffix)
+    } catch (err) {
+      const parent = path.dirname(directory)
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || parent === directory) {
+        throw err
+      }
+      // A dangling link could start pointing at another download if that call creates its target.
+      if ((await statDownloadPath(directory))?.isSymbolicLink()) {
+        throw err
+      }
+      const name = path.basename(directory)
+      if (name === '..') {
+        // A missing directory followed by ".." can lead back to an existing symlink.
+        const resolved = await downloadDirectory(parent)
+        return downloadDirectory(path.join(path.dirname(resolved), suffix))
+      }
+      suffix = path.join(name, suffix)
+      directory = parent
+    }
+  }
+}
+
+async function reserveDownload(target: string, opened: Promise<string>, download: () => Promise<void>): Promise<void> {
+  // Parent lookups may complete out of order. Only hold the reservation until the file is queued.
+  const name = path.basename(target)
+  const key = name.normalize().toUpperCase()
+  const previous = pendingDirectories.get(key)
+  const directory = downloadDirectory(path.dirname(target))
+  const reserved = Promise.allSettled([previous, directory]).then(([, resolved]) => {
+    if (resolved.status === 'rejected') {
+      throw resolved.reason
+    }
+    return { transfer: queueDownload(path.join(resolved.value, name), opened, download) }
+  })
+  const release = () => {
+    if (pendingDirectories.get(key) === done) {
+      pendingDirectories.delete(key)
+    }
+  }
+  const done = reserved.then(release, release)
+  pendingDirectories.set(key, done)
+  const { transfer } = await reserved
+  await transfer
+}
+
+async function sameDestination(target: string, queue: PendingDownload[]): Promise<boolean> {
+  // Compare against the active part, even when a retry is queued under another alias.
+  while (queue[0]) {
+    const active = queue[0]
+    if (target === active.target) {
+      return true
+    }
+    // Complete parts and failed requests may never open a write stream.
+    const suffix = await Promise.race([active.opened, active.done])
+    if (!suffix) {
+      continue
+    }
+    try {
+      // Check the active name last. A concurrent rename can remove the part.
+      const candidate = await statDownloadPath(target + suffix)
+      const part = await statDownloadPath(active.target + suffix)
+      if (!part || queue[0] !== active) {
+        await active.done
+        continue
+      }
+      return !!candidate && part.dev === candidate.dev && part.ino === candidate.ino
+    } catch {
+      // If we cannot tell whether the paths alias, keep writes serialized.
+      return true
+    }
+  }
+  return false
+}
+
+async function queueDownload(target: string, opened: Promise<string>, download: () => Promise<void>): Promise<void> {
+  const key = target.normalize().toUpperCase()
+  const group = pendingDownloads.get(key) ?? {
+    queues: new Set<PendingDownload[]>(),
+    ready: Promise.resolve(),
+    count: 0,
+  }
+  pendingDownloads.set(key, group)
+  group.count++
+
+  // Resolve ambiguous names in call order. Only downloads sharing a queue wait for the previous rename.
+  const scheduled = group.ready.then(async () => {
+    let queue: PendingDownload[] = []
+    for (const existing of group.queues) {
+      if (await sameDestination(target, existing)) {
+        queue = existing
+        break
+      }
+    }
+    const previous = queue[queue.length - 1]
+    const current = (previous?.done ?? Promise.resolve()).then(download)
+    const finish = () => {
+      queue.shift()
+      if (queue.length === 0) {
+        group.queues.delete(queue)
+      }
+    }
+    queue.push({ target, opened, done: current.then(finish, finish) })
+    group.queues.add(queue)
+    return { current }
+  })
+  group.ready = scheduled.then(() => undefined)
+  try {
+    const { current } = await scheduled
+    await current
+  } finally {
+    if (--group.count === 0) {
+      pendingDownloads.delete(key)
+    }
+  }
+}
+
 // will be replaced by bundler.
 const Package = { version: process.env.MINIO_JS_PACKAGE_VERSION || 'development' }
 
@@ -1138,6 +1326,9 @@ export class TypedClient {
         ...prependXAMZMeta(sseHeaders),
         ...headers,
       }
+      if (fileETag in getOpts) {
+        headers['if-match'] = `"${getOpts[fileETag]}"`
+      }
     }
 
     const expectedStatusCodes = [200]
@@ -1170,45 +1361,52 @@ export class TypedClient {
       throw new TypeError('filePath should be of type "string"')
     }
 
-    const downloadToTmpFile = async (): Promise<string> => {
-      let partFileStream: stream.Writable
-      const objStat = await this.statObject(bucketName, objectName, getOpts)
-      const encodedEtag = Buffer.from(objStat.etag).toString('base64')
-      const partFile = `${filePath}.${encodedEtag}.part.minio`
-
-      await fsp.mkdir(path.dirname(filePath), { recursive: true })
-
-      let offset = 0
-      try {
-        const stats = await fsp.stat(partFile)
-        if (objStat.size === stats.size) {
-          return partFile
-        }
-        offset = stats.size
-        partFileStream = fs.createWriteStream(partFile, { flags: 'a' })
-      } catch (e) {
-        if (e instanceof Error && (e as unknown as { code: string }).code === 'ENOENT') {
-          // file not exist
-          partFileStream = fs.createWriteStream(partFile, { flags: 'w' })
-        } else {
-          // other error, maybe access deny
-          throw e
-        }
-      }
-
-      const downloadStream = await this.getPartialObject(bucketName, objectName, offset, 0, getOpts)
-
-      await streamPromise.pipeline(downloadStream, partFileStream)
-      const stats = await fsp.stat(partFile)
-      if (stats.size === objStat.size) {
-        return partFile
-      }
-
-      throw new Error('Size mismatch between downloaded file and the object')
+    // Anchor relative paths before waiting, without resolving ".." across POSIX symlinks.
+    let target = filePath
+    if (process.platform === 'win32') {
+      target = path.resolve(filePath)
+    } else if (!path.isAbsolute(filePath)) {
+      target = `${process.cwd()}/${filePath}`
     }
 
-    const partFile = await downloadToTmpFile()
-    await fsp.rename(partFile, filePath)
+    let onOpen!: (suffix: string) => void
+    const opened = new Promise<string>((resolve) => {
+      onOpen = resolve
+    })
+    const download = async (objStat: BucketItemStat): Promise<void> => {
+      const suffix = `.${Buffer.from(objStat.etag).toString('base64')}.part.minio`
+      const partFile = target + suffix
+
+      const part = await statDownloadPath(partFile)
+      if (part) {
+        checkDownloadPart(part)
+      }
+      // Without a tag, even a complete part could belong to another object.
+      const size = objStat.etag && part ? Number(part.size) : undefined
+      if (size !== objStat.size) {
+        // Concurrent writes in earlier versions could leave a part larger than the object.
+        const offset = size !== undefined && size < objStat.size ? size : 0
+        // Even the first GET can leave a partial file that a later call will resume.
+        const downloadOpts = objStat.etag
+          ? Object.defineProperty({ ...getOpts }, fileETag, { value: objStat.etag })
+          : getOpts
+        const downloadStream = await this.getPartialObject(bucketName, objectName, offset, 0, downloadOpts)
+        const written = await writeDownloadPart(partFile, part, offset, downloadStream, () => onOpen(suffix))
+        const completed = await fsp.lstat(partFile, { bigint: true })
+        checkDownloadPart(completed, written)
+        if (Number(completed.size) !== objStat.size) {
+          throw new Error('Size mismatch between downloaded file and the object')
+        }
+      }
+
+      await fsp.rename(partFile, target)
+    }
+
+    await reserveDownload(target, opened, async () => {
+      const objStat = await this.statObject(bucketName, objectName, getOpts)
+      await fsp.mkdir(path.dirname(target), { recursive: true })
+      await download(objStat)
+    })
   }
 
   /**
