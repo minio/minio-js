@@ -145,6 +145,66 @@ const fileETag = Symbol('fileETag')
 type PendingDownload = { target: string; opened: Promise<string>; done: Promise<void> }
 type DownloadGroup = { queues: Set<PendingDownload[]>; ready: Promise<void>; count: number }
 const pendingDownloads = new Map<string, DownloadGroup>()
+const pendingDirectories = new Map<string, Promise<void>>()
+
+function statDownloadPath(name: string) {
+  return fsp.lstat(name, { bigint: true }).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== 'ENOENT') {
+      throw err
+    }
+    return undefined
+  })
+}
+
+// Resolve existing parents without creating directories before the object access check.
+async function downloadDirectory(directory: string): Promise<string> {
+  let suffix = ''
+  for (;;) {
+    try {
+      return path.join(await fsp.realpath(directory), suffix)
+    } catch (err) {
+      const parent = path.dirname(directory)
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || parent === directory) {
+        throw err
+      }
+      // A dangling link could start pointing at another download if that call creates its target.
+      if ((await statDownloadPath(directory))?.isSymbolicLink()) {
+        throw err
+      }
+      const name = path.basename(directory)
+      if (name === '..') {
+        // A missing directory followed by ".." can lead back to an existing symlink.
+        const resolved = await downloadDirectory(parent)
+        return downloadDirectory(path.join(path.dirname(resolved), suffix))
+      }
+      suffix = path.join(name, suffix)
+      directory = parent
+    }
+  }
+}
+
+async function reserveDownload(target: string, opened: Promise<string>, download: () => Promise<void>): Promise<void> {
+  // Parent lookups may complete out of order. Only hold the reservation until the file is queued.
+  const name = path.basename(target)
+  const key = name.normalize().toUpperCase()
+  const previous = pendingDirectories.get(key)
+  const directory = downloadDirectory(path.dirname(target))
+  const reserved = Promise.allSettled([previous, directory]).then(([, resolved]) => {
+    if (resolved.status === 'rejected') {
+      throw resolved.reason
+    }
+    return { transfer: queueDownload(path.join(resolved.value, name), opened, download) }
+  })
+  const release = () => {
+    if (pendingDirectories.get(key) === done) {
+      pendingDirectories.delete(key)
+    }
+  }
+  const done = reserved.then(release, release)
+  pendingDirectories.set(key, done)
+  const { transfer } = await reserved
+  await transfer
+}
 
 async function sameDestination(target: string, queue: PendingDownload[]): Promise<boolean> {
   // Compare against the active part, even when a retry is queued under another alias.
@@ -158,18 +218,10 @@ async function sameDestination(target: string, queue: PendingDownload[]): Promis
     if (!suffix) {
       continue
     }
-    const stat = (name: string) =>
-      fsp.lstat(name + suffix, { bigint: true }).catch((err: NodeJS.ErrnoException) => {
-        if (err.code !== 'ENOENT') {
-          throw err
-        }
-        return undefined
-      })
-
     try {
       // Check the active name last. A concurrent rename can remove the part.
-      const candidate = await stat(target)
-      const part = await stat(active.target)
+      const candidate = await statDownloadPath(target + suffix)
+      const part = await statDownloadPath(active.target + suffix)
       if (!part || queue[0] !== active) {
         await active.done
         continue
@@ -183,13 +235,8 @@ async function sameDestination(target: string, queue: PendingDownload[]): Promis
   return false
 }
 
-async function queueDownload(
-  stage: 'request' | 'file',
-  target: string,
-  opened: Promise<string>,
-  download: () => Promise<void>,
-): Promise<void> {
-  const key = `${stage}:${target.normalize().toUpperCase()}`
+async function queueDownload(target: string, opened: Promise<string>, download: () => Promise<void>): Promise<void> {
+  const key = target.normalize().toUpperCase()
   const group = pendingDownloads.get(key) ?? {
     queues: new Set<PendingDownload[]>(),
     ready: Promise.resolve(),
@@ -1311,16 +1358,10 @@ export class TypedClient {
       await fsp.rename(partFile, target)
     }
 
-    // Reserve this path before asynchronous lookups can reorder calls, including retries.
-    // Collapse redundant separators and "." without resolving ".." across POSIX symlinks.
-    const request = process.platform === 'win32' ? target : target.replace(/\/(?:\.?\/)+/g, '/')
-    await queueDownload('request', request, opened, async () => {
+    await reserveDownload(target, opened, async () => {
       const objStat = await this.statObject(bucketName, objectName, getOpts)
-      const directory = path.dirname(target)
-      await fsp.mkdir(directory, { recursive: true })
-      // Directory aliases share a part file. Rename replaces the final entry, even if it is a symlink.
-      const destination = path.join(await fsp.realpath(directory), path.basename(target))
-      await queueDownload('file', destination, opened, () => download(objStat))
+      await fsp.mkdir(path.dirname(target), { recursive: true })
+      await download(objStat)
     })
   }
 

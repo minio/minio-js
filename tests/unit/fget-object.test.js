@@ -89,6 +89,30 @@ describe('fGetObject (#1005)', () => {
     assert.deepStrictEqual((await fs.readdir(dir)).sort(), ['file', 'other'])
   })
 
+  async function checkDownloadOrder(target, destination) {
+    const first = client(async () => Readable.from([data]))
+    first.statObject = async () => {
+      await new Promise((resolve) => setImmediate(resolve))
+      return { etag, size: data.length }
+    }
+    const second = client(async () => Readable.from(['123456']))
+    second.statObject = async () => {
+      assert.strictEqual(await fs.readFile(target, 'utf8'), data)
+      return { etag: 'other', size: data.length }
+    }
+
+    const results = await Promise.allSettled([
+      first.fGetObject('bucket', 'first', target),
+      second.fGetObject('bucket', 'second', destination),
+    ])
+    assert.deepStrictEqual(results, [
+      { status: 'fulfilled', value: undefined },
+      { status: 'fulfilled', value: undefined },
+    ])
+    assert.strictEqual(await fs.readFile(destination, 'utf8'), '123456')
+    assert.strictEqual(await fs.readFile(target, 'utf8'), '123456')
+  }
+
   for (const [name, alias] of [
     ['file', './/file'],
     ['file', 'FILE'],
@@ -126,27 +150,7 @@ describe('fGetObject (#1005)', () => {
         return
       }
 
-      const first = client(async () => Readable.from([data]))
-      first.statObject = async () => {
-        await new Promise((resolve) => setImmediate(resolve))
-        return { etag, size: data.length }
-      }
-      const second = client(async () => Readable.from(['123456']))
-      second.statObject = async () => {
-        assert.strictEqual(await fs.readFile(target, 'utf8'), data)
-        return { etag: 'other', size: data.length }
-      }
-
-      const results = await Promise.allSettled([
-        first.fGetObject('bucket', 'first', target),
-        second.fGetObject('bucket', 'second', destination),
-      ])
-      assert.deepStrictEqual(results, [
-        { status: 'fulfilled', value: undefined },
-        { status: 'fulfilled', value: undefined },
-      ])
-      assert.strictEqual(await fs.readFile(destination, 'utf8'), '123456')
-      assert.strictEqual(await fs.readFile(target, 'utf8'), '123456')
+      await checkDownloadOrder(target, destination)
     })
   }
 
@@ -176,6 +180,16 @@ describe('fGetObject (#1005)', () => {
     assert.deepStrictEqual(await fs.readdir(other), [])
   })
 
+  for (const relative of ['file', path.join('new', 'file')]) {
+    it(`orders directory aliases before checking metadata for ${relative}`, async () => {
+      const shared = path.join(dir, 'shared')
+      const link = path.join(dir, 'link')
+      await fs.mkdir(shared)
+      await fs.symlink(shared, link, 'junction')
+      await checkDownloadOrder(path.join(link, relative), path.join(shared, relative))
+    })
+  }
+
   it('shares the part file when a directory symlink names the same destination', async () => {
     const shared = path.join(dir, 'shared')
     const link = path.join(dir, 'link')
@@ -185,6 +199,14 @@ describe('fGetObject (#1005)', () => {
   })
 
   if (process.platform !== 'win32') {
+    it('orders directory aliases reached through .. after a missing directory', async () => {
+      const shared = path.join(dir, 'shared')
+      const link = path.join(dir, 'link')
+      await fs.mkdir(shared)
+      await fs.symlink(shared, link)
+      await checkDownloadOrder(`${dir}/missing/../link/file`, path.join(shared, 'file'))
+    })
+
     it('follows a symlink before .. without blocking the unrelated lexical path', async () => {
       const shared = path.join(dir, 'shared')
       const child = path.join(shared, 'child')
@@ -194,6 +216,20 @@ describe('fGetObject (#1005)', () => {
       await checkSharedPart(path.join(shared, 'file'), `${link}/../file`, file)
     })
   }
+
+  it('rejects a dangling directory link before another download can create its target', async () => {
+    const shared = path.join(dir, 'shared')
+    const link = path.join(dir, 'link')
+    await fs.symlink(shared, link, 'junction')
+    const first = client(async () => Readable.from([data]))
+    first.statObject = async () => {
+      await client(async () => Readable.from(['123456'])).fGetObject('bucket', 'second', path.join(shared, 'file'))
+      return { etag, size: data.length }
+    }
+
+    await assert.rejects(first.fGetObject('bucket', 'first', path.join(link, 'file')), { code: 'ENOENT' })
+    await assert.rejects(fs.stat(shared), { code: 'ENOENT' })
+  })
 
   it('does not create missing directories before checking access to the object', async () => {
     const denied = client(async () => assert.fail('a failed stat needs no GET'))

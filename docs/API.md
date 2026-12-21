@@ -983,7 +983,9 @@ Without an ETag, the SDK downloads the whole object and never reuses an existing
 The SDK restarts oversized parts from byte zero and renames the part file to `filePath` only after its size matches the object size.
 
 Clients that share the same SDK module take turns writing to the same destination, including through directory symlinks.
-The SDK resolves the parent directory for coordination and replaces the named file on completion.
+The SDK resolves parent directories in advance so calls to the same destination keep their order even if the first metadata request is slow.
+It creates missing directories only after the metadata request succeeds and replaces the named file on completion.
+A dangling directory symlink fails with `ENOENT` so creating its target during another download cannot redirect the first write.
 When names differ only by case or Unicode normalization, the SDK checks the open part file to see whether the names refer to the same file.
 If the filesystem distinguishes them, both transfers can proceed in parallel.
 Each download still writes to the path supplied by the caller.
