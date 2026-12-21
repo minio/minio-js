@@ -977,6 +977,12 @@ dataStream.on('error', function (err) {
 ### fGetObject(bucketName, objectName, filePath, getOpts[, callback])
 
 Downloads and saves the object as a file in the local filesystem.
+If a download is interrupted, a later call can resume from `<filePath>.<base64-encoded ETag>.part.minio`.
+The SDK restarts oversized parts from byte zero and renames the part file to `filePath` only after its size matches the object size.
+
+Calls to the same resolved path run one at a time, even across clients that share the same SDK module.
+Relative paths use the working directory at the time of the call.
+Use separate destinations or coordinate writes across processes and worker threads.
 
 **Parameters**
 

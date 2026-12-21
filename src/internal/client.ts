@@ -138,6 +138,9 @@ import * as xmlParsers from './xml-parser.ts'
 
 const xml = new xml2js.Builder({ renderOpts: { pretty: false }, headless: true })
 
+// Clients writing to the same destination share a resumable part file.
+const pendingDownloads = new Map<string, Promise<void>>()
+
 // will be replaced by bundler.
 const Package = { version: process.env.MINIO_JS_PACKAGE_VERSION || 'development' }
 
@@ -1170,45 +1173,53 @@ export class TypedClient {
       throw new TypeError('filePath should be of type "string"')
     }
 
-    const downloadToTmpFile = async (): Promise<string> => {
-      let partFileStream: stream.Writable
-      const objStat = await this.statObject(bucketName, objectName, getOpts)
-      const encodedEtag = Buffer.from(objStat.etag).toString('base64')
-      const partFile = `${filePath}.${encodedEtag}.part.minio`
-
-      await fsp.mkdir(path.dirname(filePath), { recursive: true })
-
-      let offset = 0
-      try {
-        const stats = await fsp.stat(partFile)
-        if (objStat.size === stats.size) {
-          return partFile
-        }
-        offset = stats.size
-        partFileStream = fs.createWriteStream(partFile, { flags: 'a' })
-      } catch (e) {
-        if (e instanceof Error && (e as unknown as { code: string }).code === 'ENOENT') {
-          // file not exist
-          partFileStream = fs.createWriteStream(partFile, { flags: 'w' })
-        } else {
-          // other error, maybe access deny
-          throw e
-        }
-      }
-
-      const downloadStream = await this.getPartialObject(bucketName, objectName, offset, 0, getOpts)
-
-      await streamPromise.pipeline(downloadStream, partFileStream)
-      const stats = await fsp.stat(partFile)
-      if (stats.size === objStat.size) {
-        return partFile
-      }
-
-      throw new Error('Size mismatch between downloaded file and the object')
+    const destination = path.resolve(filePath)
+    // Anchor relative paths before waiting, without resolving ".." across POSIX symlinks.
+    let target = destination
+    if (process.platform !== 'win32') {
+      target = path.isAbsolute(filePath) ? filePath : `${process.cwd()}/${filePath}`
     }
 
-    const partFile = await downloadToTmpFile()
-    await fsp.rename(partFile, filePath)
+    const download = async (): Promise<void> => {
+      const objStat = await this.statObject(bucketName, objectName, getOpts)
+      const encodedEtag = Buffer.from(objStat.etag).toString('base64')
+      const partFile = `${target}.${encodedEtag}.part.minio`
+
+      await fsp.mkdir(path.dirname(target), { recursive: true })
+
+      const part = await fsp.stat(partFile).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') {
+          return undefined
+        }
+        throw err
+      })
+
+      if (part?.size !== objStat.size) {
+        // Concurrent writes in earlier versions could leave a part larger than the object.
+        const offset = part && part.size < objStat.size ? part.size : 0
+        const downloadStream = await this.getPartialObject(bucketName, objectName, offset, 0, getOpts)
+        await streamPromise.pipeline(downloadStream, fs.createWriteStream(partFile, { flags: offset ? 'a' : 'w' }))
+
+        if ((await fsp.stat(partFile)).size !== objStat.size) {
+          throw new Error('Size mismatch between downloaded file and the object')
+        }
+      }
+
+      await fsp.rename(partFile, target)
+    }
+
+    const key = process.platform === 'win32' ? destination.toLowerCase() : destination
+    const previous = pendingDownloads.get(key) ?? Promise.resolve()
+    // Run this caller's own request after the previous one settles, even if it failed.
+    const current = previous.then(download, download)
+    pendingDownloads.set(key, current)
+    try {
+      await current
+    } finally {
+      if (pendingDownloads.get(key) === current) {
+        pendingDownloads.delete(key)
+      }
+    }
   }
 
   /**
